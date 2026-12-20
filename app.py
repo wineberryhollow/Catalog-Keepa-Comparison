@@ -130,6 +130,15 @@ def clean(value):
 def number(value):
     if value in (None, "", "-"):
         return None
+
+
+def individual_upc(value):
+    digits = re.sub(r"\D", "", str(value or ""))
+    if len(digits) != 14:
+        return None
+    base = digits[2:13]
+    total = sum(int(digit) * (3 if index % 2 == 0 else 1) for index, digit in enumerate(base))
+    return f"{base}{(10 - total % 10) % 10}"
     try:
         return float(str(value).replace(",", "").replace("$", "").strip())
     except (TypeError, ValueError):
@@ -176,6 +185,7 @@ def load_rows(path):
                 "sheet": sheet.title,
                 "category": clean(values[indexes.get("category", 0)]),
                 "upc": clean(values[indexes.get("upc")]) if "upc" in indexes else None,
+                "keepa_upc": individual_upc(values[indexes["upc"]]) if middleton and "upc" in indexes else None,
                 "product_id": clean(values[indexes.get("product_id")]) if "product_id" in indexes else None,
                 "brand": brand or "",
                 "title": title or "",
@@ -191,7 +201,7 @@ def load_rows(path):
 
 
 def find_keepa_identifier(row):
-    value = row.get("upc") or row.get("product_id")
+    value = row.get("keepa_upc") or row.get("upc") or row.get("product_id")
     if not value:
         return None
     return re.sub(r"[^0-9A-Za-z]", "", str(value))
