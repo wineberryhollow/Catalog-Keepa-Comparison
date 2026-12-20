@@ -321,6 +321,8 @@ def keepa_metrics(asin, product):
         price_source = "amazon"
     return {
         "asin": asin,
+        "ean": next(iter(product.get("eanList") or []), product.get("ean")),
+        "upc": next(iter(product.get("upcList") or []), product.get("upc")),
         "amazon_price": resolved_price,
         "price_source": price_source if resolved_price is not None else None,
         "monthly_sold": product.get("monthlySold") or stats.get("monthlySold"),
