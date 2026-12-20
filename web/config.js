@@ -1,0 +1,1 @@
+window.AMAZON_BUY_TRIGGER_API = '';

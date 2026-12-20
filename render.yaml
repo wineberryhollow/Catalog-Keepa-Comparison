@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: amazon-buy-trigger-api
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: python3 app.py
+    envVars:
+      - key: KEEPA_API_KEY
+        sync: false
+      - key: KEEPA_DOMAIN
+        value: "1"
+      - key: HOST
+        value: "0.0.0.0"

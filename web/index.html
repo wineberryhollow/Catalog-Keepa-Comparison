@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Amazon Buy Trigger</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark">AB</span><span>Amazon Buy Trigger</span></div>
+      <div class="top-meta"><span class="live-dot"></span><span id="api-state">Keepa ready when connected</span></div>
+    </header>
+
+    <section class="hero">
+      <p class="eyebrow">Inventory intelligence</p>
+      <h1>Find the products worth checking.</h1>
+      <p class="hero-copy">Upload your latest availability sheet, search a brand or collection, then compare inventory against live Amazon signals.</p>
+    </section>
+
+    <section class="upload-card" id="upload-card">
+      <div class="upload-icon">↥</div>
+      <div>
+        <h2>Drop your availability workbook here</h2>
+        <p>Use the latest <code>.xlsx</code> export. Your data stays on this local app.</p>
+      </div>
+      <label class="button button-dark">Choose workbook<input id="file-input" type="file" accept=".xlsx"></label>
+      <div class="upload-status" id="upload-status">No workbook loaded yet</div>
+    </section>
+
+    <section class="search-panel">
+      <div class="search-head">
+        <div>
+          <p class="eyebrow">Your catalog</p>
+          <h2>What are you looking for?</h2>
+        </div>
+        <div class="keepa-actions"><button class="button button-accent" id="keepa-button" disabled>Load Keepa data <span>↗</span></button><div class="inline-error" id="keepa-error"></div></div>
+      </div>
+      <div class="search-row">
+        <div class="search-box"><span>⌕</span><input id="search-input" placeholder="Try “marvel legends” or “monster high”" autocomplete="off"></div>
+        <select id="category-filter"><option value="">All categories</option></select>
+        <select id="brand-filter"><option value="">All brands</option></select>
+        <label class="in-stock"><input id="stock-only" type="checkbox" checked><span></span>In stock only</label>
+      </div>
+    </section>
+
+    <section class="summary-row" id="summary-row">
+      <div><span class="summary-label">MATCHES</span><strong id="match-count">0</strong></div>
+      <div><span class="summary-label">UNITS AVAILABLE</span><strong id="unit-count">—</strong></div>
+      <div><span class="summary-label">KEEPa ENRICHED</span><strong id="enriched-count">0</strong></div>
+      <div class="summary-note">Search results update as you type</div>
+    </section>
+
+    <section class="results-wrap">
+      <div class="table-head"><div><h2>Product results</h2><p id="result-caption">Upload a workbook to begin.</p></div><button class="text-button" id="clear-button">Clear search</button></div>
+      <div class="table-shell">
+        <table><thead><tr><th>PRODUCT</th><th>QTY</th><th>YOUR PRICE</th><th>AMAZON</th><th>30-DAY SOLD</th><th>SELLERS</th><th>AMAZON SELLER</th><th></th></tr></thead><tbody id="results-body"><tr class="empty"><td colspan="8"><div class="empty-state"><span>⌕</span><h3>Search your uploaded catalog</h3><p>Your matching products will appear here.</p></div></td></tr></tbody></table>
+      </div>
+    </section>
+    <footer>Local catalog search · Amazon estimates supplied by Keepa · <a href="https://keepa.com/#!api" target="_blank" rel="noreferrer">Keepa API docs ↗</a></footer>
+  </main>
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

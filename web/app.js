@@ -1,0 +1,203 @@
+const API_BASE = (window.AMAZON_BUY_TRIGGER_API || '').replace(/\/$/, '');
+const apiUrl = (path) => `${API_BASE}${path}`;
+const state = { rows: [], filename: '', keepaConfigured: false, expanded: new Set(), jobId: null, jobVersion: -1, pollTimer: null };
+const $ = (id) => document.getElementById(id);
+const money = (value) => value == null ? '—' : `$${Number(value).toFixed(2)}`;
+const count = (value) => value == null ? '—' : Number(value).toLocaleString();
+
+function baseFilteredRows() {
+  const query = $('search-input').value.trim().toLowerCase();
+  const category = $('category-filter').value;
+  const stockOnly = $('stock-only').checked;
+  return state.rows.filter(row => {
+    const haystack = [row.brand, row.title, row.category, row.product_id, row.upc].join(' ').toLowerCase();
+    return (!query || haystack.includes(query)) && (!category || row.category === category) && (!stockOnly || Number(row.qav || 0) > 0);
+  });
+}
+
+function filteredRows() {
+  const brand = $('brand-filter').value;
+  return baseFilteredRows().filter(row => !brand || row.brand === brand);
+}
+
+function refreshBrandFilter() {
+  const selected = $('brand-filter').value;
+  const brands = [...new Set(baseFilteredRows().map(row => row.brand).filter(Boolean))].sort();
+  if (selected && !brands.includes(selected)) {
+    $('brand-filter').value = '';
+  }
+  $('brand-filter').innerHTML = '<option value="">All brands</option>' + brands.map(brand => `<option value="${escapeHtml(brand)}">${escapeHtml(brand)}</option>`).join('');
+  $('brand-filter').value = brands.includes(selected) ? selected : '';
+}
+
+function render() {
+  refreshBrandFilter();
+  const rows = filteredRows();
+  $('match-count').textContent = count(rows.length);
+  $('unit-count').textContent = count(rows.reduce((sum, row) => sum + (Number(row.qav) || 0), 0));
+  $('enriched-count').textContent = count(rows.filter(row => row.keepa).length);
+  $('result-caption').textContent = state.rows.length ? `${count(rows.length)} matching products from ${state.filename}` : 'Upload a workbook to begin.';
+  $('clear-button').style.visibility = $('search-input').value ? 'visible' : 'hidden';
+  const body = $('results-body');
+  if (!rows.length) {
+    body.innerHTML = `<tr class="empty"><td colspan="8"><div class="empty-state"><span>⌕</span><h3>${state.rows.length ? 'No products match that search' : 'Search your uploaded catalog'}</h3><p>${state.rows.length ? 'Try a broader brand, title, or category.' : 'Your matching products will appear here.'}</p></div></td></tr>`;
+    return;
+  }
+  body.innerHTML = rows.map(row => {
+    const k = row.keepa;
+    const subtitle = [row.brand, row.category].filter(Boolean).join(' · ');
+    const expanded = state.expanded.has(row.id);
+    const offerCount = k?.offers?.length || 0;
+    const sellerDetails = expanded ? `<tr class="seller-detail"><td colspan="8"><div class="seller-panel">${profitabilityPanel(row, k)}<div class="seller-panel-head"><strong>Offers returned by Keepa</strong><span>${count(offerCount)} live offers · stock data may be unavailable</span></div>${offerCount ? `<div class="seller-grid"><div class="seller-grid-head"><span>SELLER</span><span>QTY</span><span>PRICE</span><span>FULFILLMENT</span></div>${k.offers.map(offer => `<div class="seller-grid-row"><span><strong>${escapeHtml(offer.seller_name || offer.seller_id || 'Unknown seller')}</strong>${offer.is_amazon ? '<em>Amazon</em>' : ''}</span><span>${offer.quantity == null ? '<span class="dash">—</span>' : count(offer.quantity)}</span><span>${offer.price == null ? '<span class="dash">—</span>' : money((offer.price || 0) + (offer.shipping || 0))}</span><span>${offer.is_fba ? 'FBA' : offer.is_prime ? 'Prime' : 'FBM'}</span></div>`).join('')}</div>` : '<div class="seller-empty">No current offer details were returned for this product.</div>'}</div></td></tr>` : '';
+    const priceLabel = k?.price_source === 'third_party' ? 'lowest 3P' : 'Amazon';
+    return `<tr><td><div class="product">${row.image ? `<img class="thumb" src="${row.image}" alt="">` : '<div class="thumb"></div>'}<div><div class="product-name">${escapeHtml(row.title)}</div><div class="product-meta">${escapeHtml(subtitle)}${row.upc ? ` · UPC ${escapeHtml(row.upc)}` : ''}</div></div></div></td><td class="qty">${count(row.qav)}</td><td class="price">${money(row.sale_price)}</td><td>${k?.amazon_price != null ? `<a class="amazon-link" href="${k.url}" target="_blank" rel="noreferrer">${money(k.amazon_price)} ↗</a><small class="price-source">${priceLabel}</small>` : '<span class="dash">—</span>'}</td><td>${k?.monthly_sold != null ? `<span class="badge">${count(k.monthly_sold)}</span>` : '<span class="dash">—</span>'}</td><td>${k?.sellers != null ? `<span class="badge orange">${count(k.sellers)}</span>` : '<span class="dash">—</span>'}</td><td>${k?.amazon_seller == null ? '<span class="dash">—</span>' : k.amazon_seller ? '<span class="badge amazon-yes">Yes</span>' : '<span class="badge amazon-no">No</span>'}</td><td><button class="expand-button" data-row-id="${row.id}" aria-expanded="${expanded}">${expanded ? '−' : '+'}</button></td></tr>${sellerDetails}`;
+  }).join('');
+}
+
+function escapeHtml(value) { return String(value ?? '').replace(/[&<>'"]/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#039;','"':'&quot;'}[char])); }
+
+function profitabilityValues(cost, sale, shipping) {
+  const referralRate = 0.15;
+  const fixedFee = 0.88;
+  const referralFee = sale * referralRate;
+  const amazonFees = referralFee + fixedFee;
+  const totalFees = shipping + amazonFees;
+  const profit = sale - cost - totalFees;
+  const roi = cost ? (profit / cost) * 100 : 0;
+  const margin = sale ? (profit / sale) * 100 : 0;
+  const breakeven = (cost + shipping + fixedFee) / (1 - referralRate);
+  const payout = sale - referralFee;
+  const maxCost = (sale - totalFees) / 1.25;
+  return { shipping, referralRate, fixedFee, amazonFees, totalFees, profit, roi, margin, breakeven, payout, maxCost };
+}
+
+function profitabilityStats(values) {
+  const tone = values.profit >= 0 ? 'profit-positive' : 'profit-negative';
+  return `<div class="${tone}"><span>PROFIT</span><strong>${money(values.profit)}</strong></div><div class="${tone}"><span>ROI</span><strong>${values.roi.toFixed(2)}%</strong></div><div class="${tone}"><span>PROFIT MARGIN</span><strong>${values.margin.toFixed(2)}%</strong></div><div><span>BREAK-EVEN</span><strong>${money(values.breakeven)}</strong></div><div><span>AMAZON FEES</span><strong>${money(values.amazonFees)}</strong></div><div><span>TOTAL FEES</span><strong>${money(values.totalFees)}</strong></div><div><span>EST. PAYOUT</span><strong>${money(values.payout)}</strong></div><div><span>MAX COST @ 25% ROI</span><strong>${money(values.maxCost)}</strong></div>`;
+}
+
+function profitabilityPanel(row, keepa) {
+  const defaults = { cost: Number(row.sale_price), sale: keepa?.amazon_price == null ? NaN : Number(keepa.amazon_price), shipping: 12 };
+  const values = state.profitOverrides?.[row.id] || defaults;
+  const cost = Number(values.cost);
+  const sale = Number(values.sale);
+  const shipping = Number(values.shipping);
+  if (!Number.isFinite(cost) || !Number.isFinite(sale)) return '<div class="profit-empty">Profitability appears after Keepa returns an Amazon price.</div>';
+  const calculated = profitabilityValues(cost, sale, shipping);
+  return `<div class="profitability" data-profit-row-id="${row.id}"><div class="profit-title"><strong>Profitability estimate</strong><span>15% referral fee · $0.88 fixed fee</span></div><div class="profit-inputs"><div><label>Cost price <small>spreadsheet Sale Price</small></label><input class="profit-input" data-profit-field="cost" type="number" min="0" step="0.01" value="${cost.toFixed(2)}"></div><div><label>Sale price <small>Keepa Amazon price</small></label><input class="profit-input" data-profit-field="sale" type="number" min="0" step="0.01" value="${sale.toFixed(2)}"></div><div><label>Shipping</label><input class="profit-input" data-profit-field="shipping" type="number" min="0" step="0.01" value="${shipping.toFixed(2)}"></div></div><div class="profit-stats">${profitabilityStats(calculated)}</div></div>`;
+}
+
+function updateProfitability(rowId, panel) {
+  const values = {};
+  panel.querySelectorAll('.profit-input').forEach(input => { values[input.dataset.profitField] = Number(input.value); });
+  state.profitOverrides = state.profitOverrides || {};
+  state.profitOverrides[rowId] = values;
+  if (Object.values(values).every(value => Number.isFinite(value))) panel.querySelector('.profit-stats').innerHTML = profitabilityStats(profitabilityValues(values.cost, values.sale, values.shipping));
+}
+
+async function upload(file) {
+  $('upload-status').textContent = `Reading ${file.name}…`;
+  const response = await fetch(apiUrl('/api/upload'), { method: 'POST', headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'X-Filename': file.name }, body: file });
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload.error || 'Upload failed');
+  state.rows = payload.rows; state.filename = payload.filename;
+  $('upload-status').textContent = `${count(payload.count)} products loaded`;
+  $('keepa-button').disabled = false;
+  const categories = [...new Set(state.rows.map(row => row.category).filter(Boolean))].sort();
+  $('category-filter').innerHTML = '<option value="">All categories</option>' + categories.map(category => `<option>${escapeHtml(category)}</option>`).join('');
+  render();
+}
+
+function updateKeepaProgress(job) {
+  if (!job) return;
+  if (job.status === 'waiting') {
+    const seconds = Math.max(0, Math.ceil((Number(job.retry_at || 0) * 1000 - Date.now()) / 1000));
+    $('api-state').textContent = `Keepa waiting · ${count(job.matched)} matched · retrying in ${seconds}s`;
+    $('keepa-error').textContent = job.error || 'Waiting for Keepa tokens to refill.';
+  } else if (job.status === 'loading' || job.status === 'queued') {
+    $('api-state').textContent = `Keepa loading · ${count(job.processed)} of ${count(job.total)} queried · ${count(job.matched)} matched`;
+    $('keepa-error').textContent = '';
+  } else if (job.status === 'complete') {
+    $('api-state').textContent = `${count(job.matched)} products enriched`;
+    $('keepa-error').textContent = '';
+  } else if (job.status === 'error') {
+    $('api-state').textContent = 'Keepa stopped with an error';
+    $('keepa-error').textContent = job.error || 'Keepa request failed';
+  }
+}
+
+async function pollKeepa() {
+  if (!state.jobId) return;
+  try {
+    const response = await fetch(apiUrl(`/api/keepa/status?job=${encodeURIComponent(state.jobId)}&version=${state.jobVersion}`));
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.error || 'Keepa status failed');
+    const job = payload.job;
+    if (payload.rows) {
+      state.rows = payload.rows;
+      state.jobVersion = job.version;
+      render();
+    }
+    updateKeepaProgress(job);
+    const active = ['queued', 'loading', 'waiting'].includes(job.status);
+    $('keepa-button').disabled = active;
+    if (active) {
+      $('keepa-button').textContent = job.status === 'waiting' ? 'Waiting for Keepa…' : 'Loading Keepa…';
+      state.pollTimer = setTimeout(pollKeepa, job.status === 'waiting' ? 1000 : 1500);
+    } else {
+      $('keepa-button').innerHTML = 'Reload Keepa data <span>↗</span>';
+      state.jobId = null;
+    }
+  } catch (error) {
+    $('keepa-error').textContent = error.message;
+    state.pollTimer = setTimeout(pollKeepa, 5000);
+  }
+}
+
+async function loadKeepa() {
+  const ids = filteredRows().map(row => row.id);
+  if (!ids.length || state.jobId) return;
+  $('keepa-button').disabled = true; $('keepa-button').textContent = 'Starting Keepa…'; $('keepa-error').textContent = '';
+  try {
+    const response = await fetch(apiUrl('/api/keepa'), { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ids}) });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.error || 'Keepa request failed');
+    state.jobId = payload.job.id;
+    state.jobVersion = -1;
+    pollKeepa();
+  } catch (error) {
+    $('keepa-error').textContent = error.message;
+    $('api-state').textContent = 'Keepa request failed';
+    $('keepa-button').disabled = false;
+    $('keepa-button').innerHTML = 'Reload Keepa data <span>↗</span>';
+  }
+}
+
+$('file-input').addEventListener('change', event => event.target.files[0] && upload(event.target.files[0]).catch(error => { $('upload-status').textContent = error.message; }));
+$('results-body').addEventListener('click', event => { const button = event.target.closest('.expand-button'); if (!button) return; const rowId = Number(button.dataset.rowId); state.expanded.has(rowId) ? state.expanded.delete(rowId) : state.expanded.add(rowId); render(); });
+$('results-body').addEventListener('input', event => { const panel = event.target.closest('.profitability'); if (!panel) return; updateProfitability(Number(panel.dataset.profitRowId), panel); });
+$('search-input').addEventListener('input', render); $('category-filter').addEventListener('change', render); $('brand-filter').addEventListener('change', render); $('stock-only').addEventListener('change', render); $('keepa-button').addEventListener('click', loadKeepa); $('clear-button').addEventListener('click', () => { $('search-input').value = ''; render(); });
+
+async function hydrate() {
+  const products = await fetch(apiUrl('/api/products')).then(response => response.json());
+  state.rows = products.rows || [];
+  state.filename = products.filename || '';
+  if (state.rows.length) {
+    $('upload-status').textContent = `${count(products.count)} products loaded`;
+    $('keepa-button').disabled = false;
+    const categories = [...new Set(state.rows.map(row => row.category).filter(Boolean))].sort();
+    $('category-filter').innerHTML = '<option value="">All categories</option>' + categories.map(category => `<option>${escapeHtml(category)}</option>`).join('');
+    render();
+  }
+  const status = await fetch(apiUrl('/api/status')).then(response => response.json());
+  state.keepaConfigured = status.keepa_configured;
+  if (!status.keepa_configured) $('api-state').textContent = 'Add a Keepa key to enrich results';
+  if (status.job) {
+    state.jobId = status.job.id;
+    state.jobVersion = -1;
+    $('keepa-button').disabled = true;
+    pollKeepa();
+  }
+}
+
+hydrate().catch(error => { $('keepa-error').textContent = error.message; });
