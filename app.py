@@ -160,10 +160,8 @@ def individual_upc(value):
     digits = re.sub(r"\D", "", str(value or ""))
     if len(digits) != 14:
         return None
-    candidate = digits[1:13]
-    check = sum(int(digit) * (3 if index % 2 == 0 else 1) for index, digit in enumerate(candidate[:11]))
-    if candidate[0] != "0" and f"{(10 - check % 10) % 10}" == candidate[-1]:
-        return candidate
+    if not digits.startswith("10"):
+        return None
     base = digits[2:13]
     total = sum(int(digit) * (3 if index % 2 == 0 else 1) for index, digit in enumerate(base))
     return f"{base}{(10 - total % 10) % 10}"
@@ -409,7 +407,7 @@ def fetch_keepa_batch(rows, api_key=None, use_alternate=False):
         raise RuntimeError(f"Keepa API error: {message}")
     products = payload.get("products") or []
     by_identifier = {}
-    for product in products:
+    for product_index, product in enumerate(products):
         asin = str(product.get("asin"))
         metric = keepa_metrics(asin, product)
         product_codes = [
@@ -423,6 +421,8 @@ def fetch_keepa_batch(rows, api_key=None, use_alternate=False):
             if normalized:
                 by_identifier[normalized] = metric
                 by_identifier[normalized.lstrip("0")] = metric
+        if len(products) == len(identifiers):
+            by_identifier[identifiers[product_index]] = metric
     try:
         seller_names = fetch_seller_names(key, {
             offer.get("seller_id")

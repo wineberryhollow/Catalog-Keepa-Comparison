@@ -114,9 +114,7 @@ function localNumber(value) {
 function individualUpc(value) {
   const digits = String(value ?? '').replace(/\D/g, '');
   if (digits.length !== 14) return null;
-  const candidate = digits.slice(1, 13);
-  const candidateTotal = [...candidate.slice(0, 11)].reduce((sum, digit, index) => sum + Number(digit) * (index % 2 === 0 ? 3 : 1), 0);
-  if (candidate[0] !== '0' && String((10 - (candidateTotal % 10)) % 10) === candidate.slice(-1)) return candidate;
+  if (!digits.startsWith('10')) return null;
   const base = digits.slice(2, 13);
   const total = [...base].reduce((sum, digit, index) => sum + Number(digit) * (index % 2 === 0 ? 3 : 1), 0);
   return `${base}${(10 - (total % 10)) % 10}`;
@@ -189,7 +187,7 @@ function setRows(rows, filename) {
   state.rows = rows.map(row => {
     if (!row.quantity_unknown || row.brand || !row.upc) return row;
     const alternate = individualUpc(row.upc);
-    return alternate && alternate !== row.keepa_upc ? {...row, keepa_upc: alternate, keepa: null} : row;
+    return alternate !== row.keepa_upc ? {...row, keepa_upc: alternate, keepa: null} : row;
   }); state.filename = filename;
   try {
     const savedRows = rows.map(({ image, keepa, ...row }) => row);
@@ -318,13 +316,14 @@ async function clientKeepaBatch(rows, key, requestedIdentifiers = rows.map(rowId
     throw error;
   }
   const metrics = new Map();
-  (payload.products || []).forEach(product => {
+  (payload.products || []).forEach((product, productIndex) => {
     const metric = clientKeepaMetric(product);
     const codes = [...(product.upcList || []), ...(product.eanList || []), product.upc, product.ean].map(keepaIdentifier).filter(Boolean);
     codes.forEach(code => {
       metrics.set(code, metric);
       metrics.set(code.replace(/^0+/, ''), metric);
     });
+    if ((payload.products || []).length === identifiers.length) metrics.set(identifiers[productIndex], metric);
   });
   const sellerIds = [...new Set([...metrics.values()].flatMap(metric => metric.offers.map(offer => offer.seller_id).filter(Boolean)))].slice(0, 100);
   if (sellerIds.length) {
