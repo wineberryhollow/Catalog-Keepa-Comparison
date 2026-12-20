@@ -389,6 +389,32 @@ $('key-form').addEventListener('submit', event => {
 });
 updateKeyButton();
 
+function resetApp() {
+  if (!window.confirm('This will clear out your Keepa key and loaded data. Do you wish to proceed?')) return;
+  localStorage.removeItem('amazon-buy-trigger-keepa-key');
+  localStorage.removeItem('amazon-buy-trigger-catalog');
+  state.rows = [];
+  state.filename = '';
+  state.expanded.clear();
+  state.profitOverrides = {};
+  state.jobId = null;
+  if (state.pollTimer) clearTimeout(state.pollTimer);
+  state.pollTimer = null;
+  $('file-input').value = '';
+  $('search-input').value = '';
+  $('category-filter').innerHTML = '<option value="">All categories</option>';
+  $('brand-filter').innerHTML = '<option value="">All brands</option>';
+  $('keepa-button').disabled = true;
+  $('keepa-button').innerHTML = 'Load Keepa data <span>↗</span>';
+  $('upload-status').textContent = 'No workbook loaded yet';
+  $('keepa-error').textContent = '';
+  $('api-state').textContent = 'Add a Keepa key to enrich results';
+  updateKeyButton();
+  render();
+}
+
+$('reset-button').addEventListener('click', resetApp);
+
 $('file-input').addEventListener('change', event => event.target.files[0] && upload(event.target.files[0]).catch(error => { $('upload-status').textContent = error.message; $('keepa-error').textContent = error.message; }));
 $('results-body').addEventListener('click', event => { const button = event.target.closest('.expand-button'); if (!button) return; const rowId = Number(button.dataset.rowId); state.expanded.has(rowId) ? state.expanded.delete(rowId) : state.expanded.add(rowId); render(); });
 $('results-body').addEventListener('input', event => { const panel = event.target.closest('.profitability'); if (!panel) return; updateProfitability(Number(panel.dataset.profitRowId), panel); });
