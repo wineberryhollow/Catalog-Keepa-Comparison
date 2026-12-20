@@ -60,6 +60,20 @@ MIDDLETON_HEADERS = {
     "availability": "MIDDLETON",
 }
 
+SKU_HEADERS = {
+    "product_id": "Item No.",
+    "title": "Name",
+    "availability": "Availability",
+    "upc": "UPC",
+    "map": "Map",
+    "price_per_piece": "Price Per Piece",
+    "original_price_per_piece": "Original Price Per Piece",
+    "sale_price_per_piece": "Sale Price Per Piece",
+    "image": "Image",
+    "brand": "Company",
+    "category": "Product Type",
+}
+
 STATE = {"rows": [], "filename": None, "sheet": None, "pending_ids": []}
 STATE_LOCK = threading.RLock()
 JOBS = {}
@@ -130,6 +144,10 @@ def clean(value):
 def number(value):
     if value in (None, "", "-"):
         return None
+    try:
+        return float(str(value).replace(",", "").replace("$", "").strip())
+    except (TypeError, ValueError):
+        return None
 
 
 def individual_upc(value):
@@ -152,10 +170,12 @@ def load_rows(path):
         header_row = None
         indexes = {}
         middleton = False
+        sku_format = False
         for candidate in sheet.iter_rows(max_row=20, values_only=True):
             source_headers = [str(value or "").replace("\n", " ").strip() for value in candidate]
             standard_indexes = {name: source_headers.index(header) for name, header in HEADERS.items() if header in source_headers}
             middleton_indexes = {name: source_headers.index(header) for name, header in MIDDLETON_HEADERS.items() if name != "availability" and header in source_headers}
+            sku_indexes = {name: source_headers.index(header) for name, header in SKU_HEADERS.items() if header in source_headers}
             upc_index = middleton_indexes.get("upc")
             warehouse_indexes = [index for index, header in enumerate(source_headers) if upc_index is not None and index > upc_index and header]
             if warehouse_indexes:
@@ -163,6 +183,11 @@ def load_rows(path):
             if {"title", "brand", "qav"}.issubset(standard_indexes):
                 header_row = candidate
                 indexes = standard_indexes
+                break
+            if {"title", "product_id", "availability", "upc", "brand"}.issubset(sku_indexes):
+                header_row = candidate
+                indexes = sku_indexes
+                sku_format = True
                 break
             if {"title", "upc", "availability"}.issubset(middleton_indexes):
                 header_row = candidate
@@ -178,21 +203,43 @@ def load_rows(path):
             brand = warehouse or "Warehouse" if middleton else clean(values[indexes["brand"]])
             if not title and not brand:
                 continue
-            availability = values[indexes["availability"]] if middleton else None
-            qav = 1 if middleton else number(values[indexes["qav"]])
+            available = str(values[indexes["availability"]] or "").strip().lower() == "in stock" if sku_format else None
+            qav = 1 if middleton else 1 if sku_format and available else 0 if sku_format else number(values[indexes["qav"]])
+            sale_price = (
+                number(values[indexes["sale_price_per_piece"]])
+                if sku_format and number(values[indexes["sale_price_per_piece"]]) is not None
+                else number(values[indexes["price_per_piece"]])
+                if sku_format and number(values[indexes["price_per_piece"]]) is not None
+                else number(values[indexes["original_price_per_piece"]])
+                if sku_format
+                else number(values[indexes["sale_price"]])
+                if "sale_price" in indexes
+                else number(values[indexes["msrp"]])
+                if "msrp" in indexes
+                else None
+            )
+            msrp = (
+                number(values[indexes["original_price_per_piece"]])
+                if sku_format and number(values[indexes["original_price_per_piece"]]) is not None
+                else number(values[indexes["price_per_piece"]])
+                if sku_format
+                else number(values[indexes["msrp"]])
+                if "msrp" in indexes
+                else None
+            )
             rows.append({
                 "id": len(rows),
                 "sheet": sheet.title,
                 "category": clean(values[indexes.get("category", 0)]),
                 "upc": clean(values[indexes.get("upc")]) if "upc" in indexes else None,
-                "keepa_upc": individual_upc(values[indexes["upc"]]) if middleton and "upc" in indexes else None,
+                "keepa_upc": individual_upc(values[indexes["upc"]]) if (middleton or sku_format) and "upc" in indexes else None,
                 "product_id": clean(values[indexes.get("product_id")]) if "product_id" in indexes else None,
                 "brand": brand or "",
                 "title": title or "",
                 "qav": qav,
-                "quantity_unknown": middleton,
-                "sale_price": number(values[indexes["sale_price"]]) if "sale_price" in indexes else number(values[indexes["msrp"]]) if "msrp" in indexes else None,
-                "msrp": number(values[indexes["msrp"]]) if "msrp" in indexes else None,
+                "quantity_unknown": middleton or (sku_format and available),
+                "sale_price": sale_price,
+                "msrp": msrp,
                 "map_price": number(values[indexes["map"]]) if "map" in indexes else None,
                 "image": clean(values[indexes["image"]]) if "image" in indexes else None,
                 "keepa": None,

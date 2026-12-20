@@ -125,6 +125,7 @@ function rowIdentifier(row) {
 function localWorkbookRows(workbook) {
   const headers = { category: 'Category -', upc: 'Upc+Chk Digit', product_id: 'Product ID', brand: 'Brand', title: 'Title', sale_price: 'Sale Price', qav: 'QAV', msrp: 'MSRP', map_price: 'Map Price Amt', image: 'Link to Image' };
   const middletonHeaders = { product_id: 'ItemID', title: 'ShortDesc', msrp: 'MSRP', category: 'Product Type', upc: 'UPC' };
+  const skuHeaders = { product_id: 'Item No.', title: 'Name', availability: 'Availability', upc: 'UPC', map_price: 'Map', price_per_piece: 'Price Per Piece', original_price_per_piece: 'Original Price Per Piece', sale_price_per_piece: 'Sale Price Per Piece', image: 'Image', brand: 'Company', category: 'Product Type' };
   const rows = [];
   workbook.SheetNames.forEach(sheetName => {
     const values = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { header: 1, defval: null });
@@ -132,14 +133,19 @@ function localWorkbookRows(workbook) {
     let headerIndex = -1;
     let indexes = {};
     let middleton = false;
+    let skuFormat = false;
     values.slice(0, 20).some((headerRow, index) => {
       const sourceHeaders = headerRow.map(value => String(value ?? '').replace(/\n/g, ' ').trim());
       const standardIndexes = Object.fromEntries(Object.entries(headers).filter(([, header]) => sourceHeaders.includes(header)).map(([name, header]) => [name, sourceHeaders.indexOf(header)]));
       const middletonIndexes = Object.fromEntries(Object.entries(middletonHeaders).filter(([, header]) => sourceHeaders.includes(header)).map(([name, header]) => [name, sourceHeaders.indexOf(header)]));
+      const skuIndexes = Object.fromEntries(Object.entries(skuHeaders).filter(([, header]) => sourceHeaders.includes(header)).map(([name, header]) => [name, sourceHeaders.indexOf(header)]));
       const warehouseIndexes = sourceHeaders.map((header, index) => header && index > (middletonIndexes.upc ?? -1) ? index : -1).filter(index => index >= 0);
       if (warehouseIndexes.length) middletonIndexes.availability = warehouseIndexes[warehouseIndexes.length - 1];
       if (['title', 'brand', 'qav'].every(name => name in standardIndexes)) {
         headerIndex = index; indexes = standardIndexes; return true;
+      }
+      if (['title', 'product_id', 'availability', 'upc', 'brand'].every(name => name in skuIndexes)) {
+        headerIndex = index; indexes = skuIndexes; skuFormat = true; return true;
       }
       if (['title', 'upc', 'availability'].every(name => name in middletonIndexes)) {
         headerIndex = index; indexes = middletonIndexes; middleton = true; return true;
@@ -153,12 +159,18 @@ function localWorkbookRows(workbook) {
       const warehouse = warehouseValue ? warehouseValue.charAt(0).toUpperCase() + warehouseValue.slice(1).toLowerCase() : '';
       const brand = middleton ? (warehouse || 'Warehouse') : source[indexes.brand] ?? '';
       if (!title && !brand) return;
-      const availability = middleton ? source[indexes.availability] : null;
-      const qav = middleton ? 1 : localNumber(source[indexes.qav]);
+      const available = skuFormat ? String(source[indexes.availability] ?? '').trim().toLowerCase() === 'in stock' : null;
+      const qav = middleton ? 1 : skuFormat ? (available ? 1 : 0) : localNumber(source[indexes.qav]);
+      const salePrice = skuFormat
+        ? localNumber(source[indexes.sale_price_per_piece] ?? source[indexes.price_per_piece] ?? source[indexes.original_price_per_piece])
+        : localNumber(source[indexes.sale_price] ?? source[indexes.msrp]);
+      const msrp = skuFormat
+        ? localNumber(source[indexes.original_price_per_piece] ?? source[indexes.price_per_piece])
+        : localNumber(source[indexes.msrp]);
       rows.push({
         id: rows.length, sheet: sheetName, category: source[indexes.category] ?? '', upc: source[indexes.upc] ?? null,
-        keepa_upc: middleton ? individualUpc(source[indexes.upc]) : null, product_id: source[indexes.product_id] ?? null, brand: String(brand), title: String(title), qav, quantity_unknown: middleton,
-        sale_price: localNumber(source[indexes.sale_price] ?? source[indexes.msrp]), msrp: localNumber(source[indexes.msrp]), map_price: localNumber(source[indexes.map_price]),
+        keepa_upc: middleton || skuFormat ? individualUpc(source[indexes.upc]) : null, product_id: source[indexes.product_id] ?? null, brand: String(brand), title: String(title), qav, quantity_unknown: middleton || (skuFormat && available),
+        sale_price: salePrice, msrp, map_price: localNumber(source[indexes.map_price]),
         image: source[indexes.image] ?? null, keepa: null
       });
     });
