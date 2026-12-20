@@ -138,7 +138,12 @@ function localWorkbookRows(workbook) {
 
 function setRows(rows, filename) {
   state.rows = rows; state.filename = filename;
-  localStorage.setItem('amazon-buy-trigger-catalog', JSON.stringify({ rows, filename }));
+  try {
+    const savedRows = rows.map(({ image, keepa, ...row }) => row);
+    localStorage.setItem('amazon-buy-trigger-catalog', JSON.stringify({ rows: savedRows, filename }));
+  } catch (error) {
+    localStorage.removeItem('amazon-buy-trigger-catalog');
+  }
   $('upload-status').textContent = `${count(rows.length)} products loaded`;
   $('keepa-button').disabled = false;
   const categories = [...new Set(rows.map(row => row.category).filter(Boolean))].sort();
