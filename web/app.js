@@ -7,6 +7,14 @@ const apiFetch = (path, options = {}) => {
   if (key) headers.set('X-Keepa-Key', key);
   return fetch(apiUrl(path), {...options, headers});
 };
+function requestKeepaKey() {
+  const existing = savedKeepaKey();
+  if (existing) return existing;
+  const entered = window.prompt('Enter Keepa API key');
+  if (!entered || !entered.trim()) return '';
+  localStorage.setItem('amazon-buy-trigger-keepa-key', entered.trim());
+  return entered.trim();
+}
 const state = { rows: [], filename: '', keepaConfigured: false, expanded: new Set(), jobId: null, jobVersion: -1, pollTimer: null };
 const $ = (id) => document.getElementById(id);
 const money = (value) => value == null ? '—' : `$${Number(value).toFixed(2)}`;
@@ -164,6 +172,10 @@ async function pollKeepa() {
 async function loadKeepa() {
   const ids = filteredRows().map(row => row.id);
   if (!ids.length || state.jobId) return;
+  if (!requestKeepaKey()) {
+    $('keepa-error').textContent = 'A Keepa API key is required to load Keepa data.';
+    return;
+  }
   startKeepaJob(ids);
 }
 
@@ -212,19 +224,5 @@ async function hydrate() {
     startKeepaJob(status.pending_ids);
   }
 }
-
-const keyInput = $('keepa-key');
-keyInput.value = savedKeepaKey();
-if (keyInput.value) $('api-state').textContent = 'Keepa key saved in this browser';
-$('save-key').addEventListener('click', () => {
-  const key = keyInput.value.trim();
-  if (!key) {
-    localStorage.removeItem('amazon-buy-trigger-keepa-key');
-    $('api-state').textContent = 'Keepa key removed';
-    return;
-  }
-  localStorage.setItem('amazon-buy-trigger-keepa-key', key);
-  $('api-state').textContent = 'Keepa key saved in this browser';
-});
 
 hydrate().catch(error => { $('keepa-error').textContent = error.message; });

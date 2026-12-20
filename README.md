@@ -30,21 +30,15 @@ break-even sale price, estimated payout, total fees, and maximum cost at 25%
 ROI. Amazon fee schedules can vary by category and selling plan, so these are
 estimates and the assumptions are shown in the app.
 
-## One-time API key setup on macOS
+## API key entry
 
-You can save the key as an environment variable instead of entering it in the
-app. In Terminal, run this once, replacing the placeholder with your real key:
+The hosted app asks for the Keepa API key in a popup the first time you click
+`Load Keepa data`. The key is remembered only in that browser and is sent to
+the private API backend for Keepa requests; it is not committed to GitHub.
 
-```bash
-echo 'export KEEPA_API_KEY="your_keepa_api_key"' >> ~/.zshrc
-source ~/.zshrc
-```
-
-The key is not committed to this project. The included `Start Amazon Buy
-Trigger.command` launcher loads `~/.zshrc`, starts the server, and opens the
-app in your browser. Double-click that file whenever you want to use the app.
-If you install Python somewhere other than `python3`, set `PYTHON_BIN` in your
-shell environment to its full path.
+The local app can still use `KEEPA_API_KEY` from the environment. The included
+`Start Amazon Buy Trigger.command` launcher loads `~/.zshrc`, starts the server,
+and opens the app in your browser.
 
 ## Host the web app online
 
@@ -55,8 +49,8 @@ GitHub Pages for the interface and Render for the private API server.
 1. Create a GitHub repository and push this project to its `main` branch.
 2. In Render, choose **New → Web Service**, connect the repository, set the
    service root directory to `CatalogKeepaComparison`, and use the included
-   `render.yaml` blueprint. Add your real `KEEPA_API_KEY` as the private
-   environment variable when prompted.
+   `render.yaml` blueprint. You do not need to put the Keepa key in Render;
+   the app asks for it in the browser popup.
 3. Copy the Render service URL, such as
    `https://amazon-buy-trigger-api.onrender.com`.
 4. In GitHub, open **Settings → Secrets and variables → Actions → Variables**
