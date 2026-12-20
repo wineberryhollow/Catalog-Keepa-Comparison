@@ -185,7 +185,11 @@ function localWorkbookRows(workbook) {
 }
 
 function setRows(rows, filename) {
-  state.rows = rows; state.filename = filename;
+  state.rows = rows.map(row => {
+    if (!row.quantity_unknown || row.brand || !row.upc) return row;
+    const alternate = individualUpc(row.upc);
+    return alternate && alternate !== row.keepa_upc ? {...row, keepa_upc: alternate, keepa: null} : row;
+  }); state.filename = filename;
   try {
     const savedRows = rows.map(({ image, keepa, ...row }) => row);
     localStorage.setItem('amazon-buy-trigger-catalog', JSON.stringify({ rows: savedRows, filename }));
@@ -316,7 +320,10 @@ async function clientKeepaBatch(rows, key, requestedIdentifiers = rows.map(rowId
   (payload.products || []).forEach(product => {
     const metric = clientKeepaMetric(product);
     const codes = [...(product.upcList || []), ...(product.eanList || []), product.upc, product.ean].map(keepaIdentifier).filter(Boolean);
-    codes.forEach(code => metrics.set(code, metric));
+    codes.forEach(code => {
+      metrics.set(code, metric);
+      metrics.set(code.replace(/^0+/, ''), metric);
+    });
   });
   const sellerIds = [...new Set([...metrics.values()].flatMap(metric => metric.offers.map(offer => offer.seller_id).filter(Boolean)))].slice(0, 100);
   if (sellerIds.length) {

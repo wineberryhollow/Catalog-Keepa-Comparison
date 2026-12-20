@@ -125,6 +125,12 @@ def load_saved_state():
     except (OSError, ValueError):
         return
     rows = saved.get("rows") or []
+    for row in rows:
+        if row.get("quantity_unknown") and not row.get("brand") and row.get("upc"):
+            alternate = individual_upc(row["upc"])
+            if alternate and alternate != row.get("keepa_upc"):
+                row["keepa_upc"] = alternate
+                row["keepa"] = None
     STATE.update({
         "rows": apply_cached_rows(rows),
         "filename": saved.get("filename"),
@@ -414,6 +420,7 @@ def fetch_keepa_batch(rows, api_key=None, use_alternate=False):
             normalized = find_keepa_identifier({"upc": product_code})
             if normalized:
                 by_identifier[normalized] = metric
+                by_identifier[normalized.lstrip("0")] = metric
     try:
         seller_names = fetch_seller_names(key, {
             offer.get("seller_id")
