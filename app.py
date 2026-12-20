@@ -251,7 +251,7 @@ def load_rows(path):
 
 
 def find_keepa_identifier(row):
-    value = row.get("keepa_upc") or row.get("upc") or row.get("product_id")
+    value = row.get("upc") or row.get("keepa_upc") or row.get("product_id")
     if not value:
         return None
     return re.sub(r"[^0-9A-Za-z]", "", str(value))
@@ -355,11 +355,15 @@ def fetch_seller_names(key, seller_ids):
     return {seller_id: seller.get("sellerName") or seller_id for seller_id, seller in sellers.items()}
 
 
-def fetch_keepa_batch(rows, api_key=None):
+def fetch_keepa_batch(rows, api_key=None, use_alternate=False):
     key = api_key or os.getenv("KEEPA_API_KEY")
     if not key:
         raise RuntimeError("Set KEEPA_API_KEY before loading Keepa data.")
-    identifiers = list(dict.fromkeys(find_keepa_identifier(row) for row in rows if find_keepa_identifier(row)))
+    identifiers = list(dict.fromkeys(
+        re.sub(r"[^0-9A-Za-z]", "", str(row.get("keepa_upc"))) if use_alternate and row.get("keepa_upc") else find_keepa_identifier(row)
+        for row in rows
+        if (row.get("keepa_upc") if use_alternate else find_keepa_identifier(row))
+    ))
     if not identifiers:
         return 0
     ssl_context = ssl.create_default_context(cafile=certifi.where()) if certifi else ssl.create_default_context()
@@ -420,7 +424,7 @@ def fetch_keepa_batch(rows, api_key=None):
         seller_names = {}
     matched = 0
     for row in rows:
-        identifier = find_keepa_identifier(row)
+        identifier = re.sub(r"[^0-9A-Za-z]", "", str(row.get("keepa_upc"))) if use_alternate and row.get("keepa_upc") else find_keepa_identifier(row)
         metric = by_identifier.get(identifier)
         if metric:
             for offer in metric.get("offers", []):
@@ -456,6 +460,9 @@ def run_keepa_job(job_id, row_ids):
                 job["retry_at"] = None
             try:
                 matched = fetch_keepa_batch(batch_rows, job.get("api_key"))
+                fallback_rows = [row for row in batch_rows if not row.get("keepa") and row.get("keepa_upc") and row.get("keepa_upc") != row.get("upc")]
+                if fallback_rows:
+                    matched += fetch_keepa_batch(fallback_rows, job.get("api_key"), use_alternate=True)
                 with STATE_LOCK:
                     job["processed"] += len(batch_ids)
                     job["matched"] += matched

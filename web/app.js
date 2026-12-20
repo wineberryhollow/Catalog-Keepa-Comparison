@@ -58,7 +58,7 @@ function render() {
     const offerCount = k?.offers?.length || 0;
     const sellerDetails = expanded ? `<tr class="seller-detail"><td colspan="8"><div class="seller-panel">${profitabilityPanel(row, k)}<div class="seller-panel-head"><strong>Offers returned by Keepa</strong><span>${count(offerCount)} live offers · stock data may be unavailable</span></div>${offerCount ? `<div class="seller-grid"><div class="seller-grid-head"><span>SELLER</span><span>QTY</span><span>PRICE</span><span>FULFILLMENT</span></div>${k.offers.map(offer => `<div class="seller-grid-row"><span><strong>${escapeHtml(offer.seller_name || offer.seller_id || 'Unknown seller')}</strong>${offer.is_amazon ? '<em>Amazon</em>' : ''}</span><span>${offer.quantity == null ? '<span class="dash">—</span>' : count(offer.quantity)}</span><span>${offer.price == null ? '<span class="dash">—</span>' : money((offer.price || 0) + (offer.shipping || 0))}</span><span>${offer.is_fba ? 'FBA' : offer.is_prime ? 'Prime' : 'FBM'}</span></div>`).join('')}</div>` : '<div class="seller-empty">No current offer details were returned for this product.</div>'}</div></td></tr>` : '';
     const priceLabel = k?.price_source === 'third_party' ? 'lowest 3P' : 'Amazon';
-    const unitUpc = row.keepa_upc && row.keepa_upc !== row.upc ? ` · Keepa UPC ${escapeHtml(row.keepa_upc)}` : '';
+    const unitUpc = row.keepa_upc && row.keepa_upc !== row.upc ? ` · Alternate UPC ${escapeHtml(row.keepa_upc)}` : '';
     return `<tr><td><div class="product">${row.image ? `<img class="thumb" src="${row.image}" alt="">` : '<div class="thumb"></div>'}<div><div class="product-name">${escapeHtml(row.title)}</div><div class="product-meta">${escapeHtml(subtitle)}${row.upc ? ` · UPC ${escapeHtml(row.upc)}` : ''}${unitUpc}</div></div></div></td><td class="qty">${row.quantity_unknown ? '<span class="badge">In stock</span>' : count(row.qav)}</td><td class="price">${money(row.sale_price)}</td><td>${k?.amazon_price != null ? `<a class="amazon-link" href="${k.url}" target="_blank" rel="noreferrer">${money(k.amazon_price)} ↗</a><small class="price-source">${priceLabel}</small>` : '<span class="dash">—</span>'}</td><td>${k?.monthly_sold != null ? `<span class="badge">${count(k.monthly_sold)}</span>` : '<span class="dash">—</span>'}</td><td>${k?.sellers != null ? `<span class="badge orange">${count(k.sellers)}</span>` : '<span class="dash">—</span>'}</td><td>${k?.amazon_seller == null ? '<span class="dash">—</span>' : k.amazon_seller ? '<span class="badge amazon-yes">Yes</span>' : '<span class="badge amazon-no">No</span>'}</td><td><button class="expand-button" data-row-id="${row.id}" aria-expanded="${expanded}">${expanded ? '−' : '+'}</button></td></tr>${sellerDetails}`;
   }).join('');
 }
@@ -122,7 +122,12 @@ function individualUpc(value) {
 }
 
 function rowIdentifier(row) {
-  return keepaIdentifier(row.keepa_upc || row.upc || row.product_id);
+  return keepaIdentifier(row.upc || row.keepa_upc || row.product_id);
+}
+
+function alternateRowIdentifier(row) {
+  const alternate = keepaIdentifier(row.keepa_upc);
+  return alternate && alternate !== rowIdentifier(row) ? alternate : null;
 }
 
 function localWorkbookRows(workbook) {
@@ -295,8 +300,8 @@ function clientKeepaMetric(product) {
   };
 }
 
-async function clientKeepaBatch(rows, key) {
-  const identifiers = [...new Set(rows.map(rowIdentifier).filter(Boolean))];
+async function clientKeepaBatch(rows, key, requestedIdentifiers = rows.map(rowIdentifier)) {
+  const identifiers = [...new Set(requestedIdentifiers.filter(Boolean))];
   if (!identifiers.length) return { matches: 0, metrics: new Map() };
   const params = new URLSearchParams({ key, domain: '1', code: identifiers.join(','), stats: '180', offers: '100', stock: '1', 'only-live-offers': '1', 'code-limit': '1', buybox: '1', history: '0' });
   const response = await fetch(`https://api.keepa.com/product?${params}`);
@@ -341,9 +346,17 @@ async function startClientKeepaJob(ids) {
       try {
         const batchRows = state.rows.filter(row => batchIds.includes(row.id));
         const result = await clientKeepaBatch(batchRows, key);
-        state.rows.forEach(row => { const metric = result.metrics.get(rowIdentifier(row)); if (metric && batchIds.includes(row.id)) row.keepa = metric; });
+        const unmatchedRows = batchRows.filter(row => !result.metrics.has(rowIdentifier(row)) && alternateRowIdentifier(row));
+        const fallback = unmatchedRows.length
+          ? await clientKeepaBatch(unmatchedRows, key, unmatchedRows.map(alternateRowIdentifier))
+          : {matches: 0, metrics: new Map()};
+        state.rows.forEach(row => {
+          if (!batchIds.includes(row.id)) return;
+          const metric = result.metrics.get(rowIdentifier(row)) || fallback.metrics.get(alternateRowIdentifier(row));
+          if (metric) row.keepa = metric;
+        });
         processed += batchIds.length;
-        matched += result.matches;
+        matched += result.matches + fallback.matches;
         render();
         $('api-state').textContent = `Keepa loading · ${count(processed)} of ${count(ids.length)} queried · ${count(matched)} matched`;
         break;
