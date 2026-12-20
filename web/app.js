@@ -1,5 +1,12 @@
 const API_BASE = (window.AMAZON_BUY_TRIGGER_API || '').replace(/\/$/, '');
 const apiUrl = (path) => `${API_BASE}${path}`;
+const savedKeepaKey = () => localStorage.getItem('amazon-buy-trigger-keepa-key') || '';
+const apiFetch = (path, options = {}) => {
+  const headers = new Headers(options.headers || {});
+  const key = savedKeepaKey();
+  if (key) headers.set('X-Keepa-Key', key);
+  return fetch(apiUrl(path), {...options, headers});
+};
 const state = { rows: [], filename: '', keepaConfigured: false, expanded: new Set(), jobId: null, jobVersion: -1, pollTimer: null };
 const $ = (id) => document.getElementById(id);
 const money = (value) => value == null ? '—' : `$${Number(value).toFixed(2)}`;
@@ -97,7 +104,7 @@ function updateProfitability(rowId, panel) {
 
 async function upload(file) {
   $('upload-status').textContent = `Reading ${file.name}…`;
-  const response = await fetch(apiUrl('/api/upload'), { method: 'POST', headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'X-Filename': file.name }, body: file });
+  const response = await apiFetch('/api/upload', { method: 'POST', headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'X-Filename': file.name }, body: file });
   const payload = await response.json();
   if (!response.ok) throw new Error(payload.error || 'Upload failed');
   state.rows = payload.rows; state.filename = payload.filename;
@@ -129,7 +136,7 @@ function updateKeepaProgress(job) {
 async function pollKeepa() {
   if (!state.jobId) return;
   try {
-    const response = await fetch(apiUrl(`/api/keepa/status?job=${encodeURIComponent(state.jobId)}&version=${state.jobVersion}`));
+    const response = await apiFetch(`/api/keepa/status?job=${encodeURIComponent(state.jobId)}&version=${state.jobVersion}`);
     const payload = await response.json();
     if (!response.ok) throw new Error(payload.error || 'Keepa status failed');
     const job = payload.job;
@@ -157,9 +164,13 @@ async function pollKeepa() {
 async function loadKeepa() {
   const ids = filteredRows().map(row => row.id);
   if (!ids.length || state.jobId) return;
+  startKeepaJob(ids);
+}
+
+async function startKeepaJob(ids) {
   $('keepa-button').disabled = true; $('keepa-button').textContent = 'Starting Keepa…'; $('keepa-error').textContent = '';
   try {
-    const response = await fetch(apiUrl('/api/keepa'), { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ids}) });
+    const response = await apiFetch('/api/keepa', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ids}) });
     const payload = await response.json();
     if (!response.ok) throw new Error(payload.error || 'Keepa request failed');
     state.jobId = payload.job.id;
@@ -179,7 +190,7 @@ $('results-body').addEventListener('input', event => { const panel = event.targe
 $('search-input').addEventListener('input', render); $('category-filter').addEventListener('change', render); $('brand-filter').addEventListener('change', render); $('stock-only').addEventListener('change', render); $('keepa-button').addEventListener('click', loadKeepa); $('clear-button').addEventListener('click', () => { $('search-input').value = ''; render(); });
 
 async function hydrate() {
-  const products = await fetch(apiUrl('/api/products')).then(response => response.json());
+  const products = await apiFetch('/api/products').then(response => response.json());
   state.rows = products.rows || [];
   state.filename = products.filename || '';
   if (state.rows.length) {
@@ -189,7 +200,7 @@ async function hydrate() {
     $('category-filter').innerHTML = '<option value="">All categories</option>' + categories.map(category => `<option>${escapeHtml(category)}</option>`).join('');
     render();
   }
-  const status = await fetch(apiUrl('/api/status')).then(response => response.json());
+  const status = await apiFetch('/api/status').then(response => response.json());
   state.keepaConfigured = status.keepa_configured;
   if (!status.keepa_configured) $('api-state').textContent = 'Add a Keepa key to enrich results';
   if (status.job) {
@@ -197,7 +208,23 @@ async function hydrate() {
     state.jobVersion = -1;
     $('keepa-button').disabled = true;
     pollKeepa();
+  } else if (status.pending_ids?.length && savedKeepaKey()) {
+    startKeepaJob(status.pending_ids);
   }
 }
+
+const keyInput = $('keepa-key');
+keyInput.value = savedKeepaKey();
+if (keyInput.value) $('api-state').textContent = 'Keepa key saved in this browser';
+$('save-key').addEventListener('click', () => {
+  const key = keyInput.value.trim();
+  if (!key) {
+    localStorage.removeItem('amazon-buy-trigger-keepa-key');
+    $('api-state').textContent = 'Keepa key removed';
+    return;
+  }
+  localStorage.setItem('amazon-buy-trigger-keepa-key', key);
+  $('api-state').textContent = 'Keepa key saved in this browser';
+});
 
 hydrate().catch(error => { $('keepa-error').textContent = error.message; });

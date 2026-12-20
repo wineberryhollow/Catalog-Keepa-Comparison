@@ -261,8 +261,8 @@ def fetch_seller_names(key, seller_ids):
     return {seller_id: seller.get("sellerName") or seller_id for seller_id, seller in sellers.items()}
 
 
-def fetch_keepa_batch(rows):
-    key = os.getenv("KEEPA_API_KEY")
+def fetch_keepa_batch(rows, api_key=None):
+    key = api_key or os.getenv("KEEPA_API_KEY")
     if not key:
         raise RuntimeError("Set KEEPA_API_KEY before loading Keepa data.")
     identifiers = list(dict.fromkeys(find_keepa_identifier(row) for row in rows if find_keepa_identifier(row)))
@@ -361,7 +361,7 @@ def run_keepa_job(job_id, row_ids):
                 job["status"] = "loading"
                 job["retry_at"] = None
             try:
-                matched = fetch_keepa_batch(batch_rows)
+                matched = fetch_keepa_batch(batch_rows, job.get("api_key"))
                 with STATE_LOCK:
                     job["processed"] += len(batch_ids)
                     job["matched"] += matched
@@ -388,13 +388,13 @@ def run_keepa_job(job_id, row_ids):
         save_state()
 
 
-def start_keepa_job(row_ids):
+def start_keepa_job(row_ids, api_key=None):
     with STATE_LOCK:
         active = next((job for job in JOBS.values() if job["status"] in {"loading", "waiting"}), None)
         if active:
             return active
         job_id = uuid.uuid4().hex
-        job = {"id": job_id, "status": "queued", "processed": 0, "total": len(row_ids), "matched": 0, "retry_at": None, "error": None, "version": 0}
+        job = {"id": job_id, "status": "queued", "processed": 0, "total": len(row_ids), "matched": 0, "retry_at": None, "error": None, "version": 0, "api_key": api_key}
         JOBS[job_id] = job
         STATE["pending_ids"] = list(dict.fromkeys(row_ids))
         save_state()
@@ -412,7 +412,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Filename")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Filename, X-Keepa-Key")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.end_headers()
         self.wfile.write(body)
@@ -420,15 +420,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         self.send_response(HTTPStatus.NO_CONTENT)
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Filename")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Filename, X-Keepa-Key")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.end_headers()
 
     def do_GET(self):
+        client_key = self.headers.get("X-Keepa-Key", "").strip()
         if self.path == "/api/status":
             with STATE_LOCK:
                 active = next((job for job in JOBS.values() if job["status"] in {"queued", "loading", "waiting"}), None)
-                self.send_json({"filename": STATE["filename"], "count": len(STATE["rows"]), "keepa_configured": bool(os.getenv("KEEPA_API_KEY")), "job": keepa_job_summary(active) if active else None, "pending": len(STATE.get("pending_ids", []))})
+                self.send_json({"filename": STATE["filename"], "count": len(STATE["rows"]), "keepa_configured": bool(client_key or os.getenv("KEEPA_API_KEY")), "job": keepa_job_summary(active) if active else None, "pending": len(STATE.get("pending_ids", [])), "pending_ids": STATE.get("pending_ids", [])})
             return
         if self.path == "/api/products":
             with STATE_LOCK:
@@ -488,7 +489,10 @@ class Handler(BaseHTTPRequestHandler):
                 requested_ids = {int(value) for value in request_payload.get("ids", [])}
                 with STATE_LOCK:
                     row_ids = [row["id"] for row in STATE["rows"] if row["id"] in requested_ids] or [row["id"] for row in STATE["rows"]]
-                    job = start_keepa_job(row_ids)
+                    api_key = self.headers.get("X-Keepa-Key", "").strip() or os.getenv("KEEPA_API_KEY")
+                    if not api_key:
+                        raise RuntimeError("Enter your Keepa API key before loading Keepa data.")
+                    job = start_keepa_job(row_ids, api_key)
                 self.send_json({"job": keepa_job_summary(job)}, HTTPStatus.ACCEPTED)
             except Exception as exc:
                 self.send_json({"error": str(exc)}, HTTPStatus.BAD_GATEWAY)
