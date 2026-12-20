@@ -159,7 +159,7 @@ async function upload(file) {
     const rows = localWorkbookRows(workbook);
     if (!rows.length) throw new Error('No usable product rows were found. The workbook needs Title, Brand, and QAV columns.');
     setRows(rows, file.name);
-    $('keepa-error').textContent = 'Workbook loaded locally. Connect the private API backend to query Keepa.';
+    $('keepa-error').textContent = savedKeepaKey() ? '' : 'Workbook loaded. Add your Keepa API key to query Keepa.';
     return;
   }
   $('upload-status').textContent = `Reading ${file.name}…`;
@@ -215,11 +215,123 @@ async function pollKeepa() {
   }
 }
 
+function keepaNumber(value, divisor = 1) {
+  return value == null || value === -1 || value === -2 ? null : Number(value) / divisor;
+}
+
+function keepaIdentifier(value) {
+  return String(value ?? '').replace(/[^0-9A-Za-z]/g, '');
+}
+
+function clientKeepaMetric(product) {
+  const stats = product.stats || {};
+  const current = stats.current || [];
+  const amazonPrice = keepaNumber(current[0], 100);
+  const buyBoxPrice = keepaNumber(current[18], 100);
+  const offers = product.offers || [];
+  const order = product.liveOffersOrder || offers.map((offer, index) => index);
+  const sellerOffers = order.filter(index => index < offers.length).map(index => {
+    const offer = offers[index];
+    const csv = offer.offerCSV || [];
+    const stock = offer.stockCSV || [];
+    return {
+      seller_id: offer.sellerId, is_amazon: Boolean(offer.isAmazon),
+      price: csv.length >= 2 ? keepaNumber(csv[csv.length - 2], 100) : null,
+      shipping: csv.length >= 1 ? keepaNumber(csv[csv.length - 1], 100) : null,
+      quantity: stock.length ? stock[stock.length - 1] : null,
+      is_fba: Boolean(offer.isFBA), is_prime: Boolean(offer.isPrime)
+    };
+  });
+  const thirdPartyPrices = sellerOffers.map(offer => !offer.is_amazon && offer.price != null ? offer.price + (offer.shipping || 0) : null).filter(value => value != null);
+  const resolvedPrice = amazonPrice == null && thirdPartyPrices.length ? Math.min(...thirdPartyPrices) : (buyBoxPrice || amazonPrice);
+  return {
+    asin: String(product.asin || ''), amazon_price: resolvedPrice, price_source: amazonPrice == null && thirdPartyPrices.length ? 'third_party' : 'amazon',
+    monthly_sold: product.monthlySold || stats.monthlySold, sellers: stats.totalOfferCount > 0 ? stats.totalOfferCount : new Set(sellerOffers.map(offer => offer.seller_id).filter(Boolean)).size || null,
+    amazon_seller: sellerOffers.some(offer => offer.is_amazon), offers: sellerOffers, title: product.title,
+    url: `https://www.amazon.com/dp/${product.asin}`, updated: true
+  };
+}
+
+async function clientKeepaBatch(rows, key) {
+  const identifiers = [...new Set(rows.map(row => keepaIdentifier(row.upc || row.product_id)).filter(Boolean))];
+  if (!identifiers.length) return { matches: 0, metrics: new Map() };
+  const params = new URLSearchParams({ key, domain: '1', code: identifiers.join(','), stats: '180', offers: '100', stock: '1', 'only-live-offers': '1', 'code-limit': '1', buybox: '1', history: '0' });
+  const response = await fetch(`https://api.keepa.com/product?${params}`);
+  const payload = await response.json();
+  if (!response.ok || payload.error) {
+    const message = payload.error?.message || payload.error || `Keepa HTTP error ${response.status}`;
+    const error = new Error(String(message));
+    error.rateLimited = response.status === 429 || /token|rate/i.test(String(message));
+    throw error;
+  }
+  const metrics = new Map();
+  (payload.products || []).forEach(product => {
+    const metric = clientKeepaMetric(product);
+    const codes = [...(product.upcList || []), ...(product.eanList || []), product.upc, product.ean].map(keepaIdentifier).filter(Boolean);
+    codes.forEach(code => metrics.set(code, metric));
+  });
+  const sellerIds = [...new Set([...metrics.values()].flatMap(metric => metric.offers.map(offer => offer.seller_id).filter(Boolean)))].slice(0, 100);
+  if (sellerIds.length) {
+    try {
+      const sellerParams = new URLSearchParams({ key, domain: '1', seller: sellerIds.join(',') });
+      const sellerResponse = await fetch(`https://api.keepa.com/seller?${sellerParams}`);
+      const sellerPayload = await sellerResponse.json();
+      const sellers = sellerPayload.sellers || {};
+      metrics.forEach(metric => metric.offers.forEach(offer => { offer.seller_name = offer.is_amazon ? 'Amazon' : (sellers[offer.seller_id]?.sellerName || offer.seller_id || 'Unknown seller'); }));
+    } catch (error) {
+      metrics.forEach(metric => metric.offers.forEach(offer => { offer.seller_name = offer.is_amazon ? 'Amazon' : (offer.seller_id || 'Unknown seller'); }));
+    }
+  }
+  return { matches: rows.filter(row => metrics.has(keepaIdentifier(row.upc || row.product_id))).length, metrics };
+}
+
+async function startClientKeepaJob(ids) {
+  const key = savedKeepaKey();
+  $('keepa-button').disabled = true;
+  $('keepa-button').textContent = 'Loading Keepa…';
+  $('keepa-error').textContent = '';
+  let processed = 0;
+  let matched = 0;
+  for (let start = 0; start < ids.length; start += 10) {
+    const batchIds = ids.slice(start, start + 10);
+    while (true) {
+      try {
+        const batchRows = state.rows.filter(row => batchIds.includes(row.id));
+        const result = await clientKeepaBatch(batchRows, key);
+        state.rows.forEach(row => { const metric = result.metrics.get(keepaIdentifier(row.upc || row.product_id)); if (metric && batchIds.includes(row.id)) row.keepa = metric; });
+        processed += batchIds.length;
+        matched += result.matches;
+        render();
+        $('api-state').textContent = `Keepa loading · ${count(processed)} of ${count(ids.length)} queried · ${count(matched)} matched`;
+        break;
+      } catch (error) {
+        if (!error.rateLimited) throw error;
+        $('api-state').textContent = `Keepa waiting · ${count(matched)} matched · retrying in 60s`;
+        $('keepa-error').textContent = 'Keepa tokens are empty. Retrying automatically in 60 seconds.';
+        await new Promise(resolve => setTimeout(resolve, 60000));
+      }
+    }
+  }
+  $('api-state').textContent = `${count(matched)} products enriched`;
+  $('keepa-error').textContent = '';
+  $('keepa-button').disabled = false;
+  $('keepa-button').innerHTML = 'Reload Keepa data <span>↗</span>';
+}
+
 async function loadKeepa() {
   const ids = filteredRows().map(row => row.id);
   if (!ids.length || state.jobId) return;
   if (!API_AVAILABLE) {
-    $('keepa-error').textContent = 'The hosted API is not connected yet. Configure the private backend before loading Keepa data.';
+    if (!savedKeepaKey()) {
+      openKeyDialog();
+      return;
+    }
+    startClientKeepaJob(ids).catch(error => {
+      $('keepa-error').textContent = error.message;
+      $('api-state').textContent = 'Keepa request failed';
+      $('keepa-button').disabled = false;
+      $('keepa-button').innerHTML = 'Load Keepa data <span>↗</span>';
+    });
     return;
   }
   if (!savedKeepaKey()) {
@@ -284,8 +396,8 @@ $('search-input').addEventListener('input', render); $('category-filter').addEve
 
 async function hydrate() {
   if (!API_AVAILABLE) {
-    $('api-state').textContent = 'API backend not connected';
-    $('keepa-error').textContent = 'This GitHub Pages app needs its private API backend URL before it can upload workbooks or query Keepa.';
+    $('api-state').textContent = savedKeepaKey() ? 'Keepa ready in browser mode' : 'Add a Keepa key to enrich results';
+    $('keepa-error').textContent = '';
     try {
       const saved = JSON.parse(localStorage.getItem('amazon-buy-trigger-catalog') || 'null');
       if (saved?.rows?.length) setRows(saved.rows, saved.filename || 'Saved workbook');
