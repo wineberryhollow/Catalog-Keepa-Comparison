@@ -353,17 +353,24 @@ async function startClientKeepaJob(ids) {
       try {
         const batchRows = state.rows.filter(row => batchIds.includes(row.id));
         const result = await clientKeepaBatch(batchRows, key);
-        const unmatchedRows = batchRows.filter(row => !result.metrics.has(rowIdentifier(row)) && alternateRowIdentifier(row));
+        const unresolvedRows = batchRows.filter(row => !result.metrics.has(rowIdentifier(row)));
+        const individual = new Map();
+        for (const row of unresolvedRows) {
+          const single = await clientKeepaBatch([row], key, [rowIdentifier(row)]);
+          const metric = single.metrics.get(rowIdentifier(row));
+          if (metric) individual.set(row.id, metric);
+        }
+        const unmatchedRows = unresolvedRows.filter(row => !individual.has(row.id) && alternateRowIdentifier(row));
         const fallback = unmatchedRows.length
           ? await clientKeepaBatch(unmatchedRows, key, unmatchedRows.map(alternateRowIdentifier))
           : {matches: 0, metrics: new Map()};
         state.rows.forEach(row => {
           if (!batchIds.includes(row.id)) return;
-          const metric = result.metrics.get(rowIdentifier(row)) || fallback.metrics.get(alternateRowIdentifier(row));
+          const metric = result.metrics.get(rowIdentifier(row)) || individual.get(row.id) || fallback.metrics.get(alternateRowIdentifier(row));
           if (metric) row.keepa = metric;
         });
         processed += batchIds.length;
-        matched += result.matches + fallback.matches;
+        matched += result.matches + individual.size + fallback.matches;
         render();
         $('api-state').textContent = `Keepa loading · ${count(processed)} of ${count(ids.length)} queried · ${count(matched)} matched`;
         break;

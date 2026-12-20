@@ -469,7 +469,10 @@ def run_keepa_job(job_id, row_ids):
                 job["retry_at"] = None
             try:
                 matched = fetch_keepa_batch(batch_rows, job.get("api_key"))
-                fallback_rows = [row for row in batch_rows if not row.get("keepa") and row.get("keepa_upc") and row.get("keepa_upc") != row.get("upc")]
+                unresolved_rows = [row for row in batch_rows if not row.get("keepa")]
+                for row in unresolved_rows:
+                    matched += fetch_keepa_batch([row], job.get("api_key"))
+                fallback_rows = [row for row in unresolved_rows if not row.get("keepa") and row.get("keepa_upc") and row.get("keepa_upc") != row.get("upc")]
                 if fallback_rows:
                     matched += fetch_keepa_batch(fallback_rows, job.get("api_key"), use_alternate=True)
                 with STATE_LOCK:
