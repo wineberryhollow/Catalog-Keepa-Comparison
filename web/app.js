@@ -255,6 +255,10 @@ function openKeyDialog() {
 
 $('key-button').addEventListener('click', openKeyDialog);
 $('key-form').addEventListener('submit', event => {
+  if (event.submitter?.value === 'cancel') {
+    $('key-dialog').close();
+    return;
+  }
   event.preventDefault();
   const key = $('key-input').value.trim();
   if (!key) {
