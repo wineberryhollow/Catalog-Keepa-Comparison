@@ -323,7 +323,7 @@ async function clientKeepaBatch(rows, key, requestedIdentifiers = rows.map(rowId
       metrics.set(code, metric);
       metrics.set(code.replace(/^0+/, ''), metric);
     });
-    if ((payload.products || []).length === identifiers.length) metrics.set(identifiers[productIndex], metric);
+    if (identifiers.length === 1) metrics.set(identifiers[productIndex], metric);
   });
   const sellerIds = [...new Set([...metrics.values()].flatMap(metric => metric.offers.map(offer => offer.seller_id).filter(Boolean)))].slice(0, 100);
   if (sellerIds.length) {

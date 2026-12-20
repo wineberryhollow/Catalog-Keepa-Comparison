@@ -421,7 +421,7 @@ def fetch_keepa_batch(rows, api_key=None, use_alternate=False):
             if normalized:
                 by_identifier[normalized] = metric
                 by_identifier[normalized.lstrip("0")] = metric
-        if len(products) == len(identifiers):
+        if len(identifiers) == 1:
             by_identifier[identifiers[product_index]] = metric
     try:
         seller_names = fetch_seller_names(key, {
