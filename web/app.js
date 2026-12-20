@@ -113,6 +113,9 @@ function localNumber(value) {
 function individualUpc(value) {
   const digits = String(value ?? '').replace(/\D/g, '');
   if (digits.length !== 14) return null;
+  const candidate = digits.slice(1, 13);
+  const candidateTotal = [...candidate.slice(0, 11)].reduce((sum, digit, index) => sum + Number(digit) * (index % 2 === 0 ? 3 : 1), 0);
+  if (candidate[0] !== '0' && String((10 - (candidateTotal % 10)) % 10) === candidate.slice(-1)) return candidate;
   const base = digits.slice(2, 13);
   const total = [...base].reduce((sum, digit, index) => sum + Number(digit) * (index % 2 === 0 ? 3 : 1), 0);
   return `${base}${(10 - (total % 10)) % 10}`;

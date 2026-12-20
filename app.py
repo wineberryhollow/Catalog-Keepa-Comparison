@@ -154,6 +154,10 @@ def individual_upc(value):
     digits = re.sub(r"\D", "", str(value or ""))
     if len(digits) != 14:
         return None
+    candidate = digits[1:13]
+    check = sum(int(digit) * (3 if index % 2 == 0 else 1) for index, digit in enumerate(candidate[:11]))
+    if candidate[0] != "0" and f"{(10 - check % 10) % 10}" == candidate[-1]:
+        return candidate
     base = digits[2:13]
     total = sum(int(digit) * (3 if index % 2 == 0 else 1) for index, digit in enumerate(base))
     return f"{base}{(10 - total % 10) % 10}"
