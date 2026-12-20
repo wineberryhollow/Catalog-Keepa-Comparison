@@ -1,4 +1,4 @@
-# Amazon Buy Trigger
+# Catalog Keepa Comparison
 
 This repo now includes a local web app for uploading the ConsumerProduct
 availability workbook, searching products such as “Marvel Legends” or “Monster
