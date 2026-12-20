@@ -10,7 +10,7 @@
   <main class="shell">
     <header class="topbar">
       <div class="brand"><span class="brand-mark">AB</span><span>Amazon Buy Trigger</span></div>
-      <div class="top-meta"><span class="live-dot"></span><span id="api-state">Keepa ready when connected</span></div>
+      <div class="top-meta"><span class="live-dot"></span><span id="api-state">Keepa ready when connected</span><button class="key-button" id="key-button" type="button">Load Keepa API key</button></div>
     </header>
 
     <section class="hero">
@@ -60,6 +60,18 @@
     </section>
     <footer>Local catalog search · Amazon estimates supplied by Keepa · <a href="https://keepa.com/#!api" target="_blank" rel="noreferrer">Keepa API docs ↗</a></footer>
   </main>
+  <dialog id="key-dialog" class="key-dialog">
+    <form method="dialog" id="key-form" class="key-form">
+      <button class="key-close" value="cancel" aria-label="Close">×</button>
+      <p class="eyebrow">Keepa connection</p>
+      <h2>Load Keepa API key</h2>
+      <p>Enter your key once. This browser saves it locally and sends it only to your configured Keepa backend.</p>
+      <label for="key-input">Keepa API key</label>
+      <input id="key-input" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your Keepa key">
+      <div class="key-actions"><button class="button button-light" value="cancel">Cancel</button><button class="button button-dark" id="save-key-button" value="default">Save key</button></div>
+    </form>
+  </dialog>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <script src="config.js"></script>
   <script src="app.js"></script>
 </body>

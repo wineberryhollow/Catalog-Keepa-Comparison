@@ -1,4 +1,5 @@
 const API_BASE = (window.AMAZON_BUY_TRIGGER_API || '').replace(/\/$/, '');
+const API_AVAILABLE = Boolean(API_BASE) || ['localhost', '127.0.0.1'].includes(window.location.hostname);
 const apiUrl = (path) => `${API_BASE}${path}`;
 const savedKeepaKey = () => localStorage.getItem('amazon-buy-trigger-keepa-key') || '';
 const apiFetch = (path, options = {}) => {
@@ -7,14 +8,6 @@ const apiFetch = (path, options = {}) => {
   if (key) headers.set('X-Keepa-Key', key);
   return fetch(apiUrl(path), {...options, headers});
 };
-function requestKeepaKey() {
-  const existing = savedKeepaKey();
-  if (existing) return existing;
-  const entered = window.prompt('Enter Keepa API key');
-  if (!entered || !entered.trim()) return '';
-  localStorage.setItem('amazon-buy-trigger-keepa-key', entered.trim());
-  return entered.trim();
-}
 const state = { rows: [], filename: '', keepaConfigured: false, expanded: new Set(), jobId: null, jobVersion: -1, pollTimer: null };
 const $ = (id) => document.getElementById(id);
 const money = (value) => value == null ? '—' : `$${Number(value).toFixed(2)}`;
@@ -110,17 +103,65 @@ function updateProfitability(rowId, panel) {
   if (Object.values(values).every(value => Number.isFinite(value))) panel.querySelector('.profit-stats').innerHTML = profitabilityStats(profitabilityValues(values.cost, values.sale, values.shipping));
 }
 
+function localNumber(value) {
+  if (value == null || value === '' || value === '-') return null;
+  const parsed = Number(String(value).replace(/[$,]/g, '').trim());
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function localWorkbookRows(workbook) {
+  const headers = {
+    category: 'Category -', upc: 'Upc+Chk Digit', product_id: 'Product ID', brand: 'Brand',
+    title: 'Title', sale_price: 'Sale Price', qav: 'QAV', msrp: 'MSRP', map_price: 'Map Price Amt', image: 'Link to Image'
+  };
+  const rows = [];
+  workbook.SheetNames.forEach(sheetName => {
+    const values = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { header: 1, defval: null });
+    if (!values.length) return;
+    const sourceHeaders = values[0].map(value => String(value ?? '').replace(/\n/g, ' ').trim());
+    const indexes = Object.fromEntries(Object.entries(headers).filter(([, header]) => sourceHeaders.includes(header)).map(([name, header]) => [name, sourceHeaders.indexOf(header)]));
+    if (!['title', 'brand', 'qav'].every(name => name in indexes)) return;
+    values.slice(1).forEach(source => {
+      const title = source[indexes.title] ?? '';
+      const brand = source[indexes.brand] ?? '';
+      if (!title && !brand) return;
+      rows.push({
+        id: rows.length, sheet: sheetName, category: source[indexes.category] ?? '', upc: source[indexes.upc] ?? null,
+        product_id: source[indexes.product_id] ?? null, brand: String(brand), title: String(title), qav: localNumber(source[indexes.qav]),
+        sale_price: localNumber(source[indexes.sale_price]), msrp: localNumber(source[indexes.msrp]), map_price: localNumber(source[indexes.map_price]),
+        image: source[indexes.image] ?? null, keepa: null
+      });
+    });
+  });
+  return rows;
+}
+
+function setRows(rows, filename) {
+  state.rows = rows; state.filename = filename;
+  localStorage.setItem('amazon-buy-trigger-catalog', JSON.stringify({ rows, filename }));
+  $('upload-status').textContent = `${count(rows.length)} products loaded`;
+  $('keepa-button').disabled = false;
+  const categories = [...new Set(rows.map(row => row.category).filter(Boolean))].sort();
+  $('category-filter').innerHTML = '<option value="">All categories</option>' + categories.map(category => `<option>${escapeHtml(category)}</option>`).join('');
+  render();
+}
+
 async function upload(file) {
+  if (!API_AVAILABLE) {
+    if (!window.XLSX) throw new Error('The workbook reader could not load. Refresh the page and try again.');
+    $('upload-status').textContent = `Reading ${file.name}…`;
+    const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+    const rows = localWorkbookRows(workbook);
+    if (!rows.length) throw new Error('No usable product rows were found. The workbook needs Title, Brand, and QAV columns.');
+    setRows(rows, file.name);
+    $('keepa-error').textContent = 'Workbook loaded locally. Connect the private API backend to query Keepa.';
+    return;
+  }
   $('upload-status').textContent = `Reading ${file.name}…`;
   const response = await apiFetch('/api/upload', { method: 'POST', headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'X-Filename': file.name }, body: file });
   const payload = await response.json();
   if (!response.ok) throw new Error(payload.error || 'Upload failed');
-  state.rows = payload.rows; state.filename = payload.filename;
-  $('upload-status').textContent = `${count(payload.count)} products loaded`;
-  $('keepa-button').disabled = false;
-  const categories = [...new Set(state.rows.map(row => row.category).filter(Boolean))].sort();
-  $('category-filter').innerHTML = '<option value="">All categories</option>' + categories.map(category => `<option>${escapeHtml(category)}</option>`).join('');
-  render();
+  setRows(payload.rows, payload.filename);
 }
 
 function updateKeepaProgress(job) {
@@ -172,8 +213,12 @@ async function pollKeepa() {
 async function loadKeepa() {
   const ids = filteredRows().map(row => row.id);
   if (!ids.length || state.jobId) return;
-  if (!requestKeepaKey()) {
-    $('keepa-error').textContent = 'A Keepa API key is required to load Keepa data.';
+  if (!API_AVAILABLE) {
+    $('keepa-error').textContent = 'The hosted API is not connected yet. Configure the private backend before loading Keepa data.';
+    return;
+  }
+  if (!savedKeepaKey()) {
+    openKeyDialog();
     return;
   }
   startKeepaJob(ids);
@@ -196,12 +241,50 @@ async function startKeepaJob(ids) {
   }
 }
 
-$('file-input').addEventListener('change', event => event.target.files[0] && upload(event.target.files[0]).catch(error => { $('upload-status').textContent = error.message; }));
+function updateKeyButton() {
+  $('key-button').textContent = savedKeepaKey() ? 'Edit Keepa API key' : 'Load Keepa API key';
+}
+
+function openKeyDialog() {
+  const dialog = $('key-dialog');
+  $('key-input').value = savedKeepaKey();
+  if (typeof dialog.showModal === 'function') dialog.showModal();
+  else dialog.setAttribute('open', '');
+  $('key-input').focus();
+}
+
+$('key-button').addEventListener('click', openKeyDialog);
+$('key-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const key = $('key-input').value.trim();
+  if (!key) {
+    $('key-input').focus();
+    return;
+  }
+  localStorage.setItem('amazon-buy-trigger-keepa-key', key);
+  updateKeyButton();
+  $('api-state').textContent = API_AVAILABLE ? 'Keepa key loaded' : 'Keepa key loaded · API backend not connected';
+  $('key-dialog').close();
+});
+updateKeyButton();
+
+$('file-input').addEventListener('change', event => event.target.files[0] && upload(event.target.files[0]).catch(error => { $('upload-status').textContent = error.message; $('keepa-error').textContent = error.message; }));
 $('results-body').addEventListener('click', event => { const button = event.target.closest('.expand-button'); if (!button) return; const rowId = Number(button.dataset.rowId); state.expanded.has(rowId) ? state.expanded.delete(rowId) : state.expanded.add(rowId); render(); });
 $('results-body').addEventListener('input', event => { const panel = event.target.closest('.profitability'); if (!panel) return; updateProfitability(Number(panel.dataset.profitRowId), panel); });
 $('search-input').addEventListener('input', render); $('category-filter').addEventListener('change', render); $('brand-filter').addEventListener('change', render); $('stock-only').addEventListener('change', render); $('keepa-button').addEventListener('click', loadKeepa); $('clear-button').addEventListener('click', () => { $('search-input').value = ''; render(); });
 
 async function hydrate() {
+  if (!API_AVAILABLE) {
+    $('api-state').textContent = 'API backend not connected';
+    $('keepa-error').textContent = 'This GitHub Pages app needs its private API backend URL before it can upload workbooks or query Keepa.';
+    try {
+      const saved = JSON.parse(localStorage.getItem('amazon-buy-trigger-catalog') || 'null');
+      if (saved?.rows?.length) setRows(saved.rows, saved.filename || 'Saved workbook');
+    } catch (error) {
+      localStorage.removeItem('amazon-buy-trigger-catalog');
+    }
+    return;
+  }
   const products = await apiFetch('/api/products').then(response => response.json());
   state.rows = products.rows || [];
   state.filename = products.filename || '';
