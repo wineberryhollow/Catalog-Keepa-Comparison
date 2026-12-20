@@ -199,8 +199,7 @@ def load_rows(path):
         header_index = next(index for index, candidate in enumerate(sheet.iter_rows(max_row=20, values_only=True)) if candidate == header_row)
         for values in sheet.iter_rows(min_row=header_index + 2, values_only=True):
             title = clean(values[indexes["title"]])
-            warehouse = str(clean(header_row[indexes["availability"]]) or "").title() if middleton else None
-            brand = warehouse or "Warehouse" if middleton else clean(values[indexes["brand"]])
+            brand = "" if middleton else clean(values[indexes["brand"]])
             if not title and not brand:
                 continue
             available = str(values[indexes["availability"]] or "").strip().lower() == "in stock" if sku_format else None

@@ -155,9 +155,7 @@ function localWorkbookRows(workbook) {
     if (headerIndex < 0) return;
     values.slice(headerIndex + 1).forEach(source => {
       const title = source[indexes.title] ?? '';
-      const warehouseValue = middleton ? String(values[headerIndex][indexes.availability] ?? '').trim() : '';
-      const warehouse = warehouseValue ? warehouseValue.charAt(0).toUpperCase() + warehouseValue.slice(1).toLowerCase() : '';
-      const brand = middleton ? (warehouse || 'Warehouse') : source[indexes.brand] ?? '';
+      const brand = middleton ? '' : source[indexes.brand] ?? '';
       if (!title && !brand) return;
       const available = skuFormat ? String(source[indexes.availability] ?? '').trim().toLowerCase() === 'in stock' : null;
       const qav = middleton ? 1 : skuFormat ? (available ? 1 : 0) : localNumber(source[indexes.qav]);
@@ -362,22 +360,28 @@ async function startClientKeepaJob(ids) {
 
 async function loadKeepa() {
   const ids = filteredRows().map(row => row.id);
-  if (!ids.length || state.jobId) return;
+  if (state.jobId) {
+    $('api-state').textContent = 'Keepa is already loading this catalog';
+    $('keepa-error').textContent = 'Please wait for the current Keepa request to finish.';
+    return;
+  }
+  if (!ids.length) {
+    $('keepa-error').textContent = 'No products match the current search and filters.';
+    return;
+  }
+  if (!savedKeepaKey()) {
+    $('keepa-error').textContent = 'Load your Keepa API key before querying Keepa.';
+    openKeyDialog();
+    return;
+  }
+  $('api-state').textContent = `Keepa starting · ${count(ids.length)} products selected`;
   if (!API_AVAILABLE) {
-    if (!savedKeepaKey()) {
-      openKeyDialog();
-      return;
-    }
     startClientKeepaJob(ids).catch(error => {
       $('keepa-error').textContent = error.message;
       $('api-state').textContent = 'Keepa request failed';
       $('keepa-button').disabled = false;
       $('keepa-button').innerHTML = 'Load Keepa data <span>↗</span>';
     });
-    return;
-  }
-  if (!savedKeepaKey()) {
-    openKeyDialog();
     return;
   }
   startKeepaJob(ids);
