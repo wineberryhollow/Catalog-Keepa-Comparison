@@ -42,7 +42,7 @@ function render() {
   refreshBrandFilter();
   const rows = filteredRows();
   $('match-count').textContent = count(rows.length);
-  $('unit-count').textContent = count(rows.reduce((sum, row) => sum + (Number(row.qav) || 0), 0));
+  $('unit-count').textContent = rows.some(row => row.quantity_unknown) ? '—' : count(rows.reduce((sum, row) => sum + (Number(row.qav) || 0), 0));
   $('enriched-count').textContent = count(rows.filter(row => row.keepa).length);
   $('result-caption').textContent = state.rows.length ? `${count(rows.length)} matching products from ${state.filename}` : 'Upload a workbook to begin.';
   $('clear-button').style.visibility = $('search-input').value ? 'visible' : 'hidden';
@@ -58,7 +58,7 @@ function render() {
     const offerCount = k?.offers?.length || 0;
     const sellerDetails = expanded ? `<tr class="seller-detail"><td colspan="8"><div class="seller-panel">${profitabilityPanel(row, k)}<div class="seller-panel-head"><strong>Offers returned by Keepa</strong><span>${count(offerCount)} live offers · stock data may be unavailable</span></div>${offerCount ? `<div class="seller-grid"><div class="seller-grid-head"><span>SELLER</span><span>QTY</span><span>PRICE</span><span>FULFILLMENT</span></div>${k.offers.map(offer => `<div class="seller-grid-row"><span><strong>${escapeHtml(offer.seller_name || offer.seller_id || 'Unknown seller')}</strong>${offer.is_amazon ? '<em>Amazon</em>' : ''}</span><span>${offer.quantity == null ? '<span class="dash">—</span>' : count(offer.quantity)}</span><span>${offer.price == null ? '<span class="dash">—</span>' : money((offer.price || 0) + (offer.shipping || 0))}</span><span>${offer.is_fba ? 'FBA' : offer.is_prime ? 'Prime' : 'FBM'}</span></div>`).join('')}</div>` : '<div class="seller-empty">No current offer details were returned for this product.</div>'}</div></td></tr>` : '';
     const priceLabel = k?.price_source === 'third_party' ? 'lowest 3P' : 'Amazon';
-    return `<tr><td><div class="product">${row.image ? `<img class="thumb" src="${row.image}" alt="">` : '<div class="thumb"></div>'}<div><div class="product-name">${escapeHtml(row.title)}</div><div class="product-meta">${escapeHtml(subtitle)}${row.upc ? ` · UPC ${escapeHtml(row.upc)}` : ''}</div></div></div></td><td class="qty">${count(row.qav)}</td><td class="price">${money(row.sale_price)}</td><td>${k?.amazon_price != null ? `<a class="amazon-link" href="${k.url}" target="_blank" rel="noreferrer">${money(k.amazon_price)} ↗</a><small class="price-source">${priceLabel}</small>` : '<span class="dash">—</span>'}</td><td>${k?.monthly_sold != null ? `<span class="badge">${count(k.monthly_sold)}</span>` : '<span class="dash">—</span>'}</td><td>${k?.sellers != null ? `<span class="badge orange">${count(k.sellers)}</span>` : '<span class="dash">—</span>'}</td><td>${k?.amazon_seller == null ? '<span class="dash">—</span>' : k.amazon_seller ? '<span class="badge amazon-yes">Yes</span>' : '<span class="badge amazon-no">No</span>'}</td><td><button class="expand-button" data-row-id="${row.id}" aria-expanded="${expanded}">${expanded ? '−' : '+'}</button></td></tr>${sellerDetails}`;
+    return `<tr><td><div class="product">${row.image ? `<img class="thumb" src="${row.image}" alt="">` : '<div class="thumb"></div>'}<div><div class="product-name">${escapeHtml(row.title)}</div><div class="product-meta">${escapeHtml(subtitle)}${row.upc ? ` · UPC ${escapeHtml(row.upc)}` : ''}</div></div></div></td><td class="qty">${row.quantity_unknown ? '<span class="badge">In stock</span>' : count(row.qav)}</td><td class="price">${money(row.sale_price)}</td><td>${k?.amazon_price != null ? `<a class="amazon-link" href="${k.url}" target="_blank" rel="noreferrer">${money(k.amazon_price)} ↗</a><small class="price-source">${priceLabel}</small>` : '<span class="dash">—</span>'}</td><td>${k?.monthly_sold != null ? `<span class="badge">${count(k.monthly_sold)}</span>` : '<span class="dash">—</span>'}</td><td>${k?.sellers != null ? `<span class="badge orange">${count(k.sellers)}</span>` : '<span class="dash">—</span>'}</td><td>${k?.amazon_seller == null ? '<span class="dash">—</span>' : k.amazon_seller ? '<span class="badge amazon-yes">Yes</span>' : '<span class="badge amazon-no">No</span>'}</td><td><button class="expand-button" data-row-id="${row.id}" aria-expanded="${expanded}">${expanded ? '−' : '+'}</button></td></tr>${sellerDetails}`;
   }).join('');
 }
 
@@ -110,25 +110,42 @@ function localNumber(value) {
 }
 
 function localWorkbookRows(workbook) {
-  const headers = {
-    category: 'Category -', upc: 'Upc+Chk Digit', product_id: 'Product ID', brand: 'Brand',
-    title: 'Title', sale_price: 'Sale Price', qav: 'QAV', msrp: 'MSRP', map_price: 'Map Price Amt', image: 'Link to Image'
-  };
+  const headers = { category: 'Category -', upc: 'Upc+Chk Digit', product_id: 'Product ID', brand: 'Brand', title: 'Title', sale_price: 'Sale Price', qav: 'QAV', msrp: 'MSRP', map_price: 'Map Price Amt', image: 'Link to Image' };
+  const middletonHeaders = { product_id: 'ItemID', title: 'ShortDesc', msrp: 'MSRP', category: 'Product Type', upc: 'UPC' };
   const rows = [];
   workbook.SheetNames.forEach(sheetName => {
     const values = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { header: 1, defval: null });
     if (!values.length) return;
-    const sourceHeaders = values[0].map(value => String(value ?? '').replace(/\n/g, ' ').trim());
-    const indexes = Object.fromEntries(Object.entries(headers).filter(([, header]) => sourceHeaders.includes(header)).map(([name, header]) => [name, sourceHeaders.indexOf(header)]));
-    if (!['title', 'brand', 'qav'].every(name => name in indexes)) return;
-    values.slice(1).forEach(source => {
+    let headerIndex = -1;
+    let indexes = {};
+    let middleton = false;
+    values.slice(0, 20).some((headerRow, index) => {
+      const sourceHeaders = headerRow.map(value => String(value ?? '').replace(/\n/g, ' ').trim());
+      const standardIndexes = Object.fromEntries(Object.entries(headers).filter(([, header]) => sourceHeaders.includes(header)).map(([name, header]) => [name, sourceHeaders.indexOf(header)]));
+      const middletonIndexes = Object.fromEntries(Object.entries(middletonHeaders).filter(([, header]) => sourceHeaders.includes(header)).map(([name, header]) => [name, sourceHeaders.indexOf(header)]));
+      const warehouseIndexes = sourceHeaders.map((header, index) => header && index > (middletonIndexes.upc ?? -1) ? index : -1).filter(index => index >= 0);
+      if (warehouseIndexes.length) middletonIndexes.availability = warehouseIndexes[warehouseIndexes.length - 1];
+      if (['title', 'brand', 'qav'].every(name => name in standardIndexes)) {
+        headerIndex = index; indexes = standardIndexes; return true;
+      }
+      if (['title', 'upc', 'availability'].every(name => name in middletonIndexes)) {
+        headerIndex = index; indexes = middletonIndexes; middleton = true; return true;
+      }
+      return false;
+    });
+    if (headerIndex < 0) return;
+    values.slice(headerIndex + 1).forEach(source => {
       const title = source[indexes.title] ?? '';
-      const brand = source[indexes.brand] ?? '';
+      const warehouseValue = middleton ? String(values[headerIndex][indexes.availability] ?? '').trim() : '';
+      const warehouse = warehouseValue ? warehouseValue.charAt(0).toUpperCase() + warehouseValue.slice(1).toLowerCase() : '';
+      const brand = middleton ? (warehouse || 'Warehouse') : source[indexes.brand] ?? '';
       if (!title && !brand) return;
+      const availability = middleton ? source[indexes.availability] : null;
+      const qav = middleton ? 1 : localNumber(source[indexes.qav]);
       rows.push({
         id: rows.length, sheet: sheetName, category: source[indexes.category] ?? '', upc: source[indexes.upc] ?? null,
-        product_id: source[indexes.product_id] ?? null, brand: String(brand), title: String(title), qav: localNumber(source[indexes.qav]),
-        sale_price: localNumber(source[indexes.sale_price]), msrp: localNumber(source[indexes.msrp]), map_price: localNumber(source[indexes.map_price]),
+        product_id: source[indexes.product_id] ?? null, brand: String(brand), title: String(title), qav, quantity_unknown: middleton,
+        sale_price: localNumber(source[indexes.sale_price] ?? source[indexes.msrp]), msrp: localNumber(source[indexes.msrp]), map_price: localNumber(source[indexes.map_price]),
         image: source[indexes.image] ?? null, keepa: null
       });
     });

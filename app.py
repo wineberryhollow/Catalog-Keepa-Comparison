@@ -49,6 +49,17 @@ HEADERS = {
     "image": "Link to Image",
 }
 
+MIDDLETON_HEADERS = {
+    "product_id": "ItemID",
+    "title": "ShortDesc",
+    "msrp": "MSRP",
+    "category": "Product Type",
+    "status": "Status",
+    "street_date": "Street Date",
+    "upc": "UPC",
+    "availability": "MIDDLETON",
+}
+
 STATE = {"rows": [], "filename": None, "sheet": None, "pending_ids": []}
 STATE_LOCK = threading.RLock()
 JOBS = {}
@@ -129,15 +140,37 @@ def load_rows(path):
     workbook = load_workbook(path, read_only=True, data_only=True)
     rows = []
     for sheet in workbook.worksheets:
-        source_headers = [str(cell.value or "").replace("\n", " ").strip() for cell in next(sheet.iter_rows())]
-        indexes = {name: source_headers.index(header) for name, header in HEADERS.items() if header in source_headers}
-        if not {"title", "brand", "qav"}.issubset(indexes):
+        header_row = None
+        indexes = {}
+        middleton = False
+        for candidate in sheet.iter_rows(max_row=20, values_only=True):
+            source_headers = [str(value or "").replace("\n", " ").strip() for value in candidate]
+            standard_indexes = {name: source_headers.index(header) for name, header in HEADERS.items() if header in source_headers}
+            middleton_indexes = {name: source_headers.index(header) for name, header in MIDDLETON_HEADERS.items() if name != "availability" and header in source_headers}
+            upc_index = middleton_indexes.get("upc")
+            warehouse_indexes = [index for index, header in enumerate(source_headers) if upc_index is not None and index > upc_index and header]
+            if warehouse_indexes:
+                middleton_indexes["availability"] = warehouse_indexes[-1]
+            if {"title", "brand", "qav"}.issubset(standard_indexes):
+                header_row = candidate
+                indexes = standard_indexes
+                break
+            if {"title", "upc", "availability"}.issubset(middleton_indexes):
+                header_row = candidate
+                indexes = middleton_indexes
+                middleton = True
+                break
+        if header_row is None:
             continue
-        for values in sheet.iter_rows(min_row=2, values_only=True):
+        header_index = next(index for index, candidate in enumerate(sheet.iter_rows(max_row=20, values_only=True)) if candidate == header_row)
+        for values in sheet.iter_rows(min_row=header_index + 2, values_only=True):
             title = clean(values[indexes["title"]])
-            brand = clean(values[indexes["brand"]])
+            warehouse = str(clean(header_row[indexes["availability"]]) or "").title() if middleton else None
+            brand = warehouse or "Warehouse" if middleton else clean(values[indexes["brand"]])
             if not title and not brand:
                 continue
+            availability = values[indexes["availability"]] if middleton else None
+            qav = 1 if middleton else number(values[indexes["qav"]])
             rows.append({
                 "id": len(rows),
                 "sheet": sheet.title,
@@ -146,8 +179,9 @@ def load_rows(path):
                 "product_id": clean(values[indexes.get("product_id")]) if "product_id" in indexes else None,
                 "brand": brand or "",
                 "title": title or "",
-                "qav": number(values[indexes["qav"]]),
-                "sale_price": number(values[indexes["sale_price"]]) if "sale_price" in indexes else None,
+                "qav": qav,
+                "quantity_unknown": middleton,
+                "sale_price": number(values[indexes["sale_price"]]) if "sale_price" in indexes else number(values[indexes["msrp"]]) if "msrp" in indexes else None,
                 "msrp": number(values[indexes["msrp"]]) if "msrp" in indexes else None,
                 "map_price": number(values[indexes["map"]]) if "map" in indexes else None,
                 "image": clean(values[indexes["image"]]) if "image" in indexes else None,
