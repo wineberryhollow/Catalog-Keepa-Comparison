@@ -462,19 +462,32 @@ def run_keepa_job(job_id, row_ids):
     identifiers = [row_id for row_id in row_ids if row_id is not None]
     for start in range(0, len(identifiers), KEEPA_BATCH_SIZE):
         batch_ids = identifiers[start:start + KEEPA_BATCH_SIZE]
+        batch_loaded = False
+        matched = 0
         while True:
             with STATE_LOCK:
                 batch_rows = [row for row in STATE["rows"] if row["id"] in batch_ids]
                 job["status"] = "loading"
                 job["retry_at"] = None
             try:
-                matched = fetch_keepa_batch(batch_rows, job.get("api_key"))
+                if not batch_loaded:
+                    matched = fetch_keepa_batch(batch_rows, job.get("api_key"))
+                    batch_loaded = True
+                    with STATE_LOCK:
+                        job["version"] = job.get("version", 0) + 1
+                        save_state()
                 unresolved_rows = [row for row in batch_rows if not row.get("keepa")]
                 for row in unresolved_rows:
                     matched += fetch_keepa_batch([row], job.get("api_key"))
+                    with STATE_LOCK:
+                        job["version"] = job.get("version", 0) + 1
+                        save_state()
                 fallback_rows = [row for row in unresolved_rows if not row.get("keepa") and row.get("keepa_upc") and row.get("keepa_upc") != row.get("upc")]
                 if fallback_rows:
                     matched += fetch_keepa_batch(fallback_rows, job.get("api_key"), use_alternate=True)
+                    with STATE_LOCK:
+                        job["version"] = job.get("version", 0) + 1
+                        save_state()
                 with STATE_LOCK:
                     job["processed"] += len(batch_ids)
                     job["matched"] += matched
@@ -503,6 +516,8 @@ def run_keepa_job(job_id, row_ids):
 
 def start_keepa_job(row_ids, api_key=None):
     with STATE_LOCK:
+        excluded_ids = {row["id"] for row in STATE["rows"] if row.get("keepa_excluded")}
+        row_ids = [row_id for row_id in row_ids if row_id not in excluded_ids]
         active = next((job for job in JOBS.values() if job["status"] in {"loading", "waiting"}), None)
         if active:
             return active
