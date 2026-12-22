@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import csv
 import gzip
 import os
 import re
@@ -72,6 +73,12 @@ SKU_HEADERS = {
     "image": "Image",
     "brand": "Company",
     "category": "Product Type",
+}
+
+WEBAMI_HEADERS = {
+    "upc": "UPC",
+    "title": "Item Name",
+    "msrp": "MSRP",
 }
 
 STATE = {"rows": [], "filename": None, "sheet": None, "pending_ids": []}
@@ -172,6 +179,40 @@ def individual_upc(value):
 
 
 def load_rows(path):
+    if path.suffix.lower() in {".tsv", ".txt"}:
+        rows = []
+        with path.open("r", encoding="utf-8-sig", newline="") as handle:
+            reader = csv.reader(handle, delimiter="\t")
+            values = list(reader)
+        if not values:
+            return rows
+        source_headers = [str(value or "").strip() for value in values[0]]
+        indexes = {name: source_headers.index(header) for name, header in WEBAMI_HEADERS.items() if header in source_headers}
+        if not {"upc", "title", "msrp"}.issubset(indexes):
+            return rows
+        for source in values[1:]:
+            title = clean(source[indexes["title"]]) if indexes["title"] < len(source) else ""
+            upc = clean(source[indexes["upc"]]) if indexes["upc"] < len(source) else ""
+            if not title and not upc:
+                continue
+            rows.append({
+                "id": len(rows),
+                "sheet": path.stem,
+                "category": "",
+                "upc": upc or None,
+                "keepa_upc": None,
+                "product_id": upc or None,
+                "brand": "",
+                "title": title or "",
+                "qav": 1,
+                "quantity_unknown": True,
+                "sale_price": number(source[indexes["msrp"]]) if indexes["msrp"] < len(source) else None,
+                "msrp": number(source[indexes["msrp"]]) if indexes["msrp"] < len(source) else None,
+                "map_price": None,
+                "image": None,
+                "keepa": None,
+            })
+        return rows
     workbook = load_workbook(path, read_only=True, data_only=True)
     rows = []
     for sheet in workbook.worksheets:
@@ -597,7 +638,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/upload":
             length = int(self.headers.get("Content-Length", "0"))
             payload = self.rfile.read(length)
-            with tempfile.NamedTemporaryFile(suffix=".xlsx") as handle:
+            filename = self.headers.get("X-Filename", "uploaded workbook")
+            suffix = ".tsv" if filename.lower().endswith((".tsv", ".txt")) else ".xlsx"
+            with tempfile.NamedTemporaryFile(suffix=suffix) as handle:
                 handle.write(payload)
                 handle.flush()
                 try:
@@ -606,7 +649,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json({"error": f"Could not read workbook: {exc}"}, HTTPStatus.BAD_REQUEST)
                     return
             with STATE_LOCK:
-                STATE.update({"rows": apply_cached_rows(rows), "filename": self.headers.get("X-Filename", "uploaded workbook"), "sheet": None, "pending_ids": []})
+                STATE.update({"rows": apply_cached_rows(rows), "filename": filename, "sheet": None, "pending_ids": []})
                 save_state()
             self.send_json({"filename": STATE["filename"], "count": len(rows), "rows": STATE["rows"]})
             return

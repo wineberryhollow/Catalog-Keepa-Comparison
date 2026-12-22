@@ -134,6 +134,7 @@ function localWorkbookRows(workbook) {
   const headers = { category: 'Category -', upc: 'Upc+Chk Digit', product_id: 'Product ID', brand: 'Brand', title: 'Title', sale_price: 'Sale Price', qav: 'QAV', msrp: 'MSRP', map_price: 'Map Price Amt', image: 'Link to Image' };
   const middletonHeaders = { product_id: 'ItemID', title: 'ShortDesc', msrp: 'MSRP', category: 'Product Type', upc: 'UPC' };
   const skuHeaders = { product_id: 'Item No.', title: 'Name', availability: 'Availability', upc: 'UPC', map_price: 'Map', price_per_piece: 'Price Per Piece', original_price_per_piece: 'Original Price Per Piece', sale_price_per_piece: 'Sale Price Per Piece', image: 'Image', brand: 'Company', category: 'Product Type' };
+  const webamiHeaders = { upc: 'UPC', title: 'Item Name', msrp: 'MSRP' };
   const rows = [];
   workbook.SheetNames.forEach(sheetName => {
     const values = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { header: 1, defval: null });
@@ -142,11 +143,13 @@ function localWorkbookRows(workbook) {
     let indexes = {};
     let middleton = false;
     let skuFormat = false;
+    let webamiFormat = false;
     values.slice(0, 20).some((headerRow, index) => {
       const sourceHeaders = headerRow.map(value => String(value ?? '').replace(/\n/g, ' ').trim());
       const standardIndexes = Object.fromEntries(Object.entries(headers).filter(([, header]) => sourceHeaders.includes(header)).map(([name, header]) => [name, sourceHeaders.indexOf(header)]));
       const middletonIndexes = Object.fromEntries(Object.entries(middletonHeaders).filter(([, header]) => sourceHeaders.includes(header)).map(([name, header]) => [name, sourceHeaders.indexOf(header)]));
       const skuIndexes = Object.fromEntries(Object.entries(skuHeaders).filter(([, header]) => sourceHeaders.includes(header)).map(([name, header]) => [name, sourceHeaders.indexOf(header)]));
+      const webamiIndexes = Object.fromEntries(Object.entries(webamiHeaders).filter(([, header]) => sourceHeaders.includes(header)).map(([name, header]) => [name, sourceHeaders.indexOf(header)]));
       const warehouseIndexes = sourceHeaders.map((header, index) => header && index > (middletonIndexes.upc ?? -1) ? index : -1).filter(index => index >= 0);
       if (warehouseIndexes.length) middletonIndexes.availability = warehouseIndexes[warehouseIndexes.length - 1];
       if (['title', 'brand', 'qav'].every(name => name in standardIndexes)) {
@@ -154,6 +157,9 @@ function localWorkbookRows(workbook) {
       }
       if (['title', 'product_id', 'availability', 'upc', 'brand'].every(name => name in skuIndexes)) {
         headerIndex = index; indexes = skuIndexes; skuFormat = true; return true;
+      }
+      if (['title', 'upc', 'msrp'].every(name => name in webamiIndexes)) {
+        headerIndex = index; indexes = webamiIndexes; webamiFormat = true; return true;
       }
       if (['title', 'upc', 'availability'].every(name => name in middletonIndexes)) {
         headerIndex = index; indexes = middletonIndexes; middleton = true; return true;
@@ -163,19 +169,23 @@ function localWorkbookRows(workbook) {
     if (headerIndex < 0) return;
     values.slice(headerIndex + 1).forEach(source => {
       const title = source[indexes.title] ?? '';
-      const brand = middleton ? '' : source[indexes.brand] ?? '';
+      const brand = middleton || webamiFormat ? '' : source[indexes.brand] ?? '';
       if (!title && !brand) return;
       const available = skuFormat ? String(source[indexes.availability] ?? '').trim().toLowerCase() === 'in stock' : null;
-      const qav = middleton ? 1 : skuFormat ? (available ? 1 : 0) : localNumber(source[indexes.qav]);
+      const qav = middleton || webamiFormat ? 1 : skuFormat ? (available ? 1 : 0) : localNumber(source[indexes.qav]);
       const salePrice = skuFormat
         ? localNumber(source[indexes.sale_price_per_piece] ?? source[indexes.price_per_piece] ?? source[indexes.original_price_per_piece])
+        : webamiFormat
+        ? localNumber(source[indexes.msrp])
         : localNumber(source[indexes.sale_price] ?? source[indexes.msrp]);
       const msrp = skuFormat
         ? localNumber(source[indexes.original_price_per_piece] ?? source[indexes.price_per_piece])
+        : webamiFormat
+        ? localNumber(source[indexes.msrp])
         : localNumber(source[indexes.msrp]);
       rows.push({
-        id: rows.length, sheet: sheetName, category: source[indexes.category] ?? '', upc: source[indexes.upc] ?? null,
-        keepa_upc: middleton || skuFormat ? individualUpc(source[indexes.upc]) : null, product_id: source[indexes.product_id] ?? null, brand: String(brand), title: String(title), qav, quantity_unknown: middleton || (skuFormat && available),
+        id: rows.length, sheet: sheetName, category: webamiFormat ? '' : source[indexes.category] ?? '', upc: source[indexes.upc] ?? null,
+        keepa_upc: middleton || skuFormat ? individualUpc(source[indexes.upc]) : null, product_id: webamiFormat ? source[indexes.upc] ?? null : source[indexes.product_id] ?? null, brand: String(brand), title: String(title), qav, quantity_unknown: middleton || webamiFormat || (skuFormat && available),
         sale_price: salePrice, msrp, map_price: localNumber(source[indexes.map_price]),
         image: source[indexes.image] ?? null, keepa: null
       });
@@ -216,7 +226,10 @@ async function upload(file) {
   if (!API_AVAILABLE) {
     if (!window.XLSX) throw new Error('The workbook reader could not load. Refresh the page and try again.');
     $('upload-status').textContent = `Reading ${file.name}…`;
-    const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+    const isDelimited = file.name.toLowerCase().endsWith('.tsv') || file.name.toLowerCase().endsWith('.txt');
+    const workbook = isDelimited
+      ? XLSX.read(await file.text(), { type: 'string', FS: '\t' })
+      : XLSX.read(await file.arrayBuffer(), { type: 'array' });
     const rows = localWorkbookRows(workbook);
     if (!rows.length) throw new Error('No usable product rows were found. The workbook needs Title, Brand, and QAV columns.');
     setRows(rows, file.name);
@@ -224,7 +237,7 @@ async function upload(file) {
     return;
   }
   $('upload-status').textContent = `Reading ${file.name}…`;
-  const response = await apiFetch('/api/upload', { method: 'POST', headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'X-Filename': file.name }, body: file });
+  const response = await apiFetch('/api/upload', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Filename': file.name }, body: file });
   const payload = await response.json();
   if (!response.ok) throw new Error(payload.error || 'Upload failed');
   setRows(payload.rows, payload.filename);
